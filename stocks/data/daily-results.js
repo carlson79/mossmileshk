@@ -1,7 +1,12 @@
 window.__DAILY_RESULTS__ = {
   "schema_version": "small-cap-public-dashboard.v1",
-  "generated_at": "2026-12-05T12:52:15.515619+00:00",
+  "generated_at": "2026-12-05T13:24:44.607134+00:00",
   "daily_results": [
+    {
+      "published_date": "2026-12-05",
+      "effective_date": "2026-12-07",
+      "items": []
+    },
     {
       "published_date": "2026-12-03",
       "effective_date": "2026-12-04",
