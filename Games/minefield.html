@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>地雷战</title>
+<style>
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: #0a0f14;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #game {
+    position: fixed;
+    inset: 0;
+    display: block;
+    touch-action: none;
+  }
+
+  #overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 24px;
+    text-align: center;
+    background: radial-gradient(circle at 50% 40%, rgba(30, 22, 12, .82), rgba(4, 7, 10, .95));
+    backdrop-filter: blur(6px);
+    color: #e2e8f0;
+  }
+
+  #overlay.hide { display: none; }
+
+  #ovTitle {
+    margin: 0;
+    font-size: clamp(28px, 7vw, 46px);
+    letter-spacing: .14em;
+    font-weight: 800;
+    background: linear-gradient(180deg, #fde047, #fb923c 55%, #ef4444);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    text-shadow: 0 0 46px rgba(251, 146, 60, .3);
+  }
+
+  #ovText {
+    margin: 0;
+    font-size: clamp(13px, 3.4vw, 16px);
+    line-height: 2;
+    color: #9fb0c9;
+  }
+
+  #ovText b { color: #fbbf24; }
+  #ovText .k {
+    display: inline-block;
+    padding: 1px 8px;
+    margin: 0 2px;
+    border-radius: 6px;
+    background: rgba(255,255,255,.1);
+    border: 1px solid rgba(255,255,255,.15);
+    color: #e2e8f0;
+    font-size: .92em;
+  }
+
+  #startBtn {
+    margin-top: 8px;
+    padding: 14px 48px;
+    border: 0;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #fde047, #f97316);
+    color: #2b1300;
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: .12em;
+    cursor: pointer;
+    box-shadow: 0 12px 34px -12px rgba(249, 115, 22, .9);
+    transition: transform .12s ease, filter .12s ease;
+  }
+
+  #startBtn:hover { filter: brightness(1.07); transform: translateY(-2px); }
+  #startBtn:active { transform: translateY(1px) scale(.98); }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="overlay">
+  <h1 id="ovTitle">地 雷 战</h1>
+  <p id="ovText">
+    <span class="k">W A S D</span> 移动 · <span class="k">空格</span> / 鼠标左键 埋雷<br>
+    敌人踩到地雷会被炸飞 · 地雷会连锁引爆<br>
+    小心自己的爆炸范围，别把自己也送上天
+  </p>
+  <button id="startBtn">开始游戏</button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ================= 画布 ================= */
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  let W = 0, H = 0, DPR = 1;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    if (player) {
+      player.x = clamp(player.x, player.r, Math.max(player.r, W - player.r));
+      player.y = clamp(player.y, player.r, Math.max(player.r, H - player.r));
+    }
+  }
+
+  window.addEventListener('resize', resize);
+
+  /* ================= 配置 ================= */
+  const CFG = {
+    playerSpeed: 255,
+    playerR: 14,
+    playerHP: 100,
+    playerInvuln: 0.9,
+
+    mineLimit: 6,
+    mineCooldown: 0.35,
+    mineArmDelay: 0.85,
+    mineR: 11,
+    mineTriggerR: 18,
+    mineLife: 30,
+    mineSelfDamage: 34,
+
+    explodeR: 96,
+    explodeDamage: 200,
+
+    enemyR: 13,
+    enemyHP: 100,
+    enemySpeedMin: 85,
+    enemySpeedMax: 135,
+    enemyDamage: 20,
+
+    spawnStart: 2.2,
+    spawnMin: 0.62,
+    spawnDecay: 0.028,
+  };
+
+  /* ================= DOM ================= */
+  const overlay = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ovTitle');
+  const ovText = document.getElementById('ovText');
+  const startBtn = document.getElementById('startBtn');
+
+  /* ================= 状态 ================= */
+  let state = 'ready';           // ready | playing | over
+  let rafId = null;
+  let lastTime = 0;
+
+  let player = null;
+  let enemies = [];
+  let mines = [];
+  let explosions = [];
+  let particles = [];
+  let floats = [];
+
+  let score = 0;
+  let best = 0;
+  let gameTime = 0;
+  let spawnTimer = 1.5;
+  let mineCd = 0;
+
+  let combo = 0;
+  let comboTimer = 0;
+
+  let shake = 0;
+  let flash = 0;
+
+  let keys = {};
+  let mouse = { x: 0, y: 0 };
+
+  try { best = Number(localStorage.getItem('mine.best')) || 0; } catch (e) { best = 0; }
+
+  /* ================= 工具 ================= */
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  function rr(x, y, w, h, r) {
+    r = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  /* ================= 重置 / 开始 / 结束 ================= */
+  function resetGame() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+
+    player = {
+      x: W / 2,
+      y: H / 2,
+      r: CFG.playerR,
+      hp: CFG.playerHP,
+      angle: 0,
+      invuln: 0,
+      moving: false,
+    };
+
+    enemies = [];
+    mines = [];
+    explosions = [];
+    particles = [];
+    floats = [];
+
+    score = 0;
+    gameTime = 0;
+    spawnTimer = 1.5;
+    mineCd = 0;
+    combo = 0;
+    comboTimer = 0;
+    shake = 0;
+    flash = 0;
+    keys = {};
+  }
+
+  function startGame() {
+    resetGame();
+    state = 'playing';
+    overlay.classList.add('hide');
+    lastTime = performance.now();
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function gameOver() {
+    if (state !== 'playing') return;
+    state = 'over';
+
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem('mine.best', String(best)); } catch (e) {}
+    }
+
+    ovTitle.textContent = '你被淘汰了';
+    ovText.innerHTML = `本局得分 <b>${score}</b> · 最高 <b>${best}</b><br>再来一局，多埋几颗雷吧`;
+    startBtn.textContent = '重新开始';
+    overlay.classList.remove('hide');
+  }
+
+  /* ================= 地雷 ================= */
+  function tryPlaceMine() {
+    if (state !== 'playing') return;
+    if (mineCd > 0) return;
+    if (mines.length >= CFG.mineLimit) return;
+
+    mines.push({
+      x: player.x,
+      y: player.y,
+      r: CFG.mineR,
+      state: 'arming',
+      armTimer: CFG.mineArmDelay,
+      fuseTimer: 0,
+      life: CFG.mineLife,
+      seed: Math.random() * 100,
+    });
+
+    mineCd = CFG.mineCooldown;
+
+    for (let i = 0; i < 8; i++) {
+      const a = rand(0, Math.PI * 2);
+      particles.push({
+        x: player.x, y: player.y,
+        vx: Math.cos(a) * rand(30, 100),
+        vy: Math.sin(a) * rand(30, 100),
+        r: rand(1.5, 3),
+        life: 0.32, maxLife: 0.32,
+        color: '#fbbf24',
+      });
+    }
+  }
+
+  function detonate(m) {
+    const idx = mines.indexOf(m);
+    if (idx >= 0) mines.splice(idx, 1);
+
+    explosions.push({
+      x: m.x, y: m.y,
+      r: 0,
+      maxR: CFG.explodeR,
+      life: 0.5,
+      maxLife: 0.5,
+    });
+
+    shake = Math.max(shake, 14);
+
+    // 碎片粒子
+    for (let i = 0; i < 24; i++) {
+      const a = rand(0, Math.PI * 2);
+      const s = rand(90, 420);
+      particles.push({
+        x: m.x, y: m.y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        r: rand(2, 5.5),
+        life: rand(0.3, 0.8),
+        maxLife: 0.8,
+        color: i % 3 === 0 ? '#fde047' : (i % 3 === 1 ? '#fb923c' : '#94a3b8'),
+      });
+    }
+
+    // 对敌人造成伤害
+    for (const e of enemies) {
+      const d = Math.hypot(e.x - m.x, e.y - m.y);
+      if (d < CFG.explodeR + e.r) {
+        e.hp -= CFG.explodeDamage;
+        e.hitFlash = 0.16;
+        const k = d || 1;
+        e.x += ((e.x - m.x) / k) * 34;
+        e.y += ((e.y - m.y) / k) * 34;
+        e.x = clamp(e.x, e.r, Math.max(e.r, W - e.r));
+        e.y = clamp(e.y, e.r, Math.max(e.r, H - e.r));
+      }
+    }
+
+    // 对玩家造成伤害
+    const dp = Math.hypot(player.x - m.x, player.y - m.y);
+    if (dp < CFG.explodeR + player.r) {
+      hurtPlayer(CFG.mineSelfDamage);
+    }
+
+    // 连锁引爆附近地雷
+    for (const o of mines) {
+      if (o.state === 'fuse') continue;
+      if (Math.hypot(o.x - m.x, o.y - m.y) < CFG.explodeR) {
+        o.state = 'fuse';
+        o.fuseTimer = rand(0.06, 0.16);
+      }
+    }
+  }
+
+  function hurtPlayer(dmg) {
+    if (state !== 'playing') return;
+    if (player.invuln > 0) return;
+
+    player.hp -= dmg;
+    player.invuln = CFG.playerInvuln;
+    flash = Math.max(flash, 0.55);
+    shake = Math.max(shake, 9);
+
+    floats.push({
+      x: player.x, y: player.y - 30,
+      text: '-' + Math.round(dmg),
+      color: '#f87171',
+      life: 0.8, maxLife: 0.8,
+      size: 22,
+    });
+
+    if (player.hp <= 0) {
+      player.hp = 0;
+      gameOver();
+    }
+  }
+
+  /* ================= 敌人 ================= */
+  function spawnEnemy() {
+    if (state !== 'playing') return;
+
+    const pad = 70;
+    const side = Math.floor(Math.random() * 4);
+    let x, y;
+
+    if (side === 0)      { x = rand(0, W); y = -pad; }
+    else if (side === 1) { x = W + pad;    y = rand(0, H); }
+    else if (side === 2) { x = rand(0, W); y = H + pad; }
+    else                 { x = -pad;       y = rand(0, H); }
+
+    enemies.push({
+      x, y,
+      r: CFG.enemyR,
+      hp: CFG.enemyHP,
+      speed: rand(CFG.enemySpeedMin, CFG.enemySpeedMax),
+      seed: Math.random() * Math.PI * 2,
+      hitFlash: 0,
+      angle: 0,
+    });
+  }
+
+  /* ================= 更新 ================= */
+  function update(dt) {
+    gameTime += dt;
+
+    if (mineCd > 0) mineCd -= dt;
+    if (player.invuln > 0) player.invuln -= dt;
+
+    /* --- 玩家移动 --- */
+    let dx = 0, dy = 0;
+    if (keys['KeyW'] || keys['ArrowUp'])    dy -= 1;
+    if (keys['KeyS'] || keys['ArrowDown'])  dy += 1;
+    if (keys['KeyA'] || keys['ArrowLeft'])  dx -= 1;
+    if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
+
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.hypot(dx, dy);
+      player.x += (dx / len) * CFG.playerSpeed * dt;
+      player.y += (dy / len) * CFG.playerSpeed * dt;
+      player.angle = Math.atan2(dy, dx);
+      player.moving = true;
+    } else {
+      player.moving = false;
+    }
+
+    player.x = clamp(player.x, player.r, Math.max(player.r, W - player.r));
+    player.y = clamp(player.y, player.r, Math.max(player.r, H - player.r));
+
+    if (keys['Space']) tryPlaceMine();
+
+    /* --- 地雷更新 --- */
+    for (let i = mines.length - 1; i >= 0; i--) {
+      const m = mines[i];
+
+      m.life -= dt;
+      if (m.life <= 0) {
+        mines.splice(i, 1);
+        continue;
+      }
+
+      if (m.state === 'arming') {
+        m.armTimer -= dt;
+        if (m.armTimer <= 0) {
+          m.state = 'armed';
+          m.armTimer = 0;
+        }
+      } else if (m.state === 'fuse') {
+        m.fuseTimer -= dt;
+        if (m.fuseTimer <= 0) {
+          detonate(m);
+        }
+      }
+    }
+
+    /* --- 敌人移动 --- */
+    for (const e of enemies) {
+      if (e.hitFlash > 0) e.hitFlash -= dt;
+
+      const ex = player.x - e.x;
+      const ey = player.y - e.y;
+      const d = Math.hypot(ex, ey) || 1;
+
+      const nx = ex / d;
+      const ny = ey / d;
+
+      // 轻微左右摆动，避免直线追成一坨
+      const sway = Math.sin(gameTime * 2.4 + e.seed) * 0.38;
+      let mx = nx - ny * sway;
+      let my = ny + nx * sway;
+      const ml = Math.hypot(mx, my) || 1;
+      mx /= ml;
+      my /= ml;
+
+      e.x += mx * e.speed * dt;
+      e.y += my * e.speed * dt;
+      e.angle = Math.atan2(my, mx);
+
+      // 允许在屏幕外活动，但别跑太远
+      e.x = clamp(e.x, -120, W + 120);
+      e.y = clamp(e.y, -120, H + 120);
+    }
+
+    /* --- 敌人踩雷 --- */
+    for (const e of enemies) {
+      if (e.hp <= 0) continue;
+      for (const m of mines) {
+        if (m.state !== 'armed') continue;
+        if (Math.hypot(e.x - m.x, e.y - m.y) < CFG.mineTriggerR + e.r * 0.55) {
+          m.state = 'fuse';
+          m.fuseTimer = 0.05;
+        }
+      }
+    }
+
+    /* --- 敌人撞玩家 --- */
+    for (const e of enemies) {
+      if (e.hp <= 0) continue;
+      const d = Math.hypot(e.x - player.x, e.y - player.y);
+      if (d < e.r + player.r) {
+        hurtPlayer(CFG.enemyDamage);
+        const k = d || 1;
+        e.x += ((e.x - player.x) / k) * 30;
+        e.y += ((e.y - player.y) / k) * 30;
+        break; // 一帧最多受一次伤
+      }
+    }
+
+    /* --- 击杀结算 --- */
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const e = enemies[i];
+      if (e.hp <= 0) {
+        enemies.splice(i, 1);
+
+        if (comboTimer > 0) combo++;
+        else combo = 1;
+        comboTimer = 2.0;
+
+        const gained = 100 + (combo - 1) * 60;
+        score += gained;
+
+        floats.push({
+          x: e.x, y: e.y,
+          text: '+' + gained,
+          color: '#fde047',
+          life: 0.9, maxLife: 0.9,
+          size: 22,
+        });
+
+        if (combo >= 2) {
+          floats.push({
+            x: e.x, y: e.y - 34,
+            text: '连炸 x' + combo,
+            color: '#fb923c',
+            life: 1.1, maxLife: 1.1,
+            size: 26,
+          });
+        }
+
+        // 死亡粒子
+        for (let k = 0; k < 14; k++) {
+          const a = rand(0, Math.PI * 2);
+          const s = rand(60, 260);
+          particles.push({
+            x: e.x, y: e.y,
+            vx: Math.cos(a) * s,
+            vy: Math.sin(a) * s,
+            r: rand(1.5, 4),
+            life: rand(0.25, 0.65),
+            maxLife: 0.65,
+            color: '#ef4444',
+          });
+        }
+      }
+    }
+
+    /* --- 生成敌人 --- */
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnEnemy();
+      const interval = Math.max(
+        CFG.spawnMin,
+        CFG.spawnStart - gameTime * CFG.spawnDecay
+      );
+      spawnTimer = interval * rand(0.82, 1.2);
+    }
+
+    /* --- 爆炸视觉 --- */
+    for (let i = explosions.length - 1; i >= 0; i--) {
+      const ex = explosions[i];
+      ex.life -= dt;
+      const t = 1 - ex.life / ex.maxLife;
+      ex.r = ex.maxR * Math.min(1, t * 2.0);
+      if (ex.life <= 0) explosions.splice(i, 1);
+    }
+
+    /* --- 粒子 --- */
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.vy += 260 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.98;
+      p.vy *= 0.98;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    /* --- 浮动文字 --- */
+    for (let i = floats.length - 1; i >= 0; i--) {
+      const f = floats[i];
+      f.y -= 55 * dt;
+      f.life -= dt;
+      if (f.life <= 0) floats.splice(i, 1);
+    }
+
+    /* --- 连杀计时 --- */
+    if (comboTimer > 0) {
+      comboTimer -= dt;
+      if (comboTimer <= 0) {
+        comboTimer = 0;
+        combo = 0;
+      }
+    }
+
+    /* --- 特效衰减 --- */
+    if (shake > 0) shake = Math.max(0, shake - 55 * dt);
+    if (flash > 0) flash = Math.max(0, flash - 2.2 * dt);
+  }
+
+  /* ================= 渲染 ================= */
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#101a24');
+    g.addColorStop(0.6, '#0a1219');
+    g.addColorStop(1, '#05090d');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+    ctx.lineWidth = 1;
+    const step = 48;
+    for (let x = 0; x <= W; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, H);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= H; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y + 0.5);
+      ctx.lineTo(W, y + 0.5);
+      ctx.stroke();
+    }
+
+    // 中心柔光
+    const rg = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.6);
+    rg.addColorStop(0, 'rgba(60, 90, 120, 0.10)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawMine(m) {
+    const t = performance.now() / 1000;
+
+    ctx.save();
+    ctx.translate(m.x, m.y);
+
+    // 即将消失时闪烁
+    if (m.life < 5 && Math.floor(m.life * 8) % 2 === 0) {
+      ctx.globalAlpha = 0.35;
+    }
+
+    if (m.state === 'fuse') {
+      const blink = Math.sin(t * 45 + m.seed) > 0;
+      ctx.beginPath();
+      ctx.arc(0, 0, m.r + 4, 0, Math.PI * 2);
+      ctx.fillStyle = blink ? '#f87171' : '#7f1d1d';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 0, m.r + 12, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(248,113,113,0.22)';
+      ctx.fill();
+    } else {
+      // 底盘
+      ctx.beginPath();
+      ctx.arc(0, 0, m.r, 0, Math.PI * 2);
+      ctx.fillStyle = m.state === 'arming' ? 'rgba(75,85,99,0.55)' : '#3b4552';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = m.state === 'arming' ? 'rgba(107,114,128,0.5)' : '#6b7280';
+      ctx.stroke();
+
+      // 金属纹路
+      ctx.beginPath();
+      ctx.arc(0, 0, m.r * 0.58, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      if (m.state === 'armed') {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 7 + m.seed);
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.5 + pulse * 1.8, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(248,113,113,${0.6 + pulse * 0.4})`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 10 + pulse * 5, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(239,68,68,${0.10 * (1 - pulse)})`;
+        ctx.fill();
+      } else {
+        // 激活进度环
+        const prog = 1 - m.armTimer / CFG.mineArmDelay;
+        ctx.beginPath();
+        ctx.arc(0, 0, m.r + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+        ctx.strokeStyle = 'rgba(250,204,21,0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawEnemy(e) {
+    const dmgK = 1 - clamp(e.hp / CFG.enemyHP, 0, 1);
+
+    ctx.save();
+    ctx.translate(e.x, e.y);
+
+    // 光晕
+    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, e.r * 2.6);
+    rg.addColorStop(0, 'rgba(239,68,68,0.22)');
+    rg.addColorStop(1, 'rgba(239,68,68,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.r * 2.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 身体
+    ctx.beginPath();
+    ctx.arc(0, 0, e.r, 0, Math.PI * 2);
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : (dmgK > 0.5 ? '#dc2626' : '#ef4444');
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#7f1d1d';
+    ctx.stroke();
+
+    // 朝向眼睛
+    const ex = Math.cos(e.angle) * e.r * 0.42;
+    const ey = Math.sin(e.angle) * e.r * 0.42;
+    ctx.beginPath();
+    ctx.arc(ex, ey, e.r * 0.3, 0, Math.PI * 2);
+    ctx.fillStyle = '#450a0a';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawPlayer() {
+    const p = player;
+
+    // 光晕
+    const rg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 3.4);
+    rg.addColorStop(0, 'rgba(74,222,128,0.26)');
+    rg.addColorStop(1, 'rgba(74,222,128,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * 3.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 无敌闪烁
+    const blink = p.invuln > 0 && Math.floor(p.invuln * 18) % 2 === 0;
+    ctx.globalAlpha = blink ? 0.45 : 1;
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fillStyle = '#4ade80';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#166534';
+    ctx.stroke();
+
+    // 朝向标记
+    ctx.beginPath();
+    ctx.arc(
+      p.x + Math.cos(p.angle) * p.r * 0.48,
+      p.y + Math.sin(p.angle) * p.r * 0.48,
+      p.r * 0.34, 0, Math.PI * 2
+    );
+    ctx.fillStyle = '#052e16';
+    ctx.fill();
+
+    ctx.globalAlpha = 1;
+  }
+
+  function drawExplosions() {
+    for (const ex of explosions) {
+      const k = clamp(ex.life / ex.maxLife, 0, 1);
+      const r = Math.max(1, ex.r);
+
+      ctx.beginPath();
+      ctx.arc(ex.x, ex.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(251,146,60,${0.30 * k})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(ex.x, ex.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(254,240,138,${0.9 * k})`;
+      ctx.lineWidth = 1 + 5 * k;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(ex.x, ex.y, r * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,255,255,${0.55 * k})`;
+      ctx.fill();
+    }
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const a = clamp(p.life / p.maxLife, 0, 1);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (0.35 + a * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawFloats() {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const f of floats) {
+      const a = clamp(f.life / f.maxLife, 0, 1);
+      ctx.globalAlpha = a;
+      ctx.font = `800 ${f.size}px system-ui, -apple-system, sans-serif`;
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillText(f.text, f.x + 1.5, f.y + 1.5);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawUI() {
+    ctx.save();
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+
+    // 分数
+    ctx.font = '800 34px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillText(String(score), 26, 24);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(String(score), 24, 22);
+
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(148,163,184,0.85)';
+    ctx.fillText('最高 ' + best, 26, 66);
+
+    // 血条
+    const bw = Math.min(180, W * 0.32);
+    const bh = 14;
+    const bx = W - bw - 26;
+    const by = 28;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    rr(bx - 3, by - 3, bw + 6, bh + 6, 9);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    rr(bx, by, bw, bh, 6);
+    ctx.fill();
+
+    const hpK = clamp(player ? player.hp / CFG.playerHP : 0, 0, 1);
+    ctx.fillStyle = hpK > 0.5 ? '#4ade80' : (hpK > 0.25 ? '#facc15' : '#ef4444');
+    rr(bx, by, bw * hpK, bh, 6);
+    ctx.fill();
+
+    ctx.font = '700 11px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.textAlign = 'center';
+    ctx.fillText(Math.ceil(hpK * CFG.playerHP) + '', bx + bw / 2, by + 1);
+
+    // 地雷指示器
+    const total = CFG.mineLimit;
+    const remain = Math.max(0, total - mines.length);
+    const startX = 26;
+    const y = H - 34;
+
+    ctx.textAlign = 'left';
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(148,163,184,0.8)';
+    ctx.fillText('地雷', startX, y - 22);
+
+    for (let i = 0; i < total; i++) {
+      const cx = startX + 10 + i * 24;
+      const ready = i < remain;
+
+      ctx.beginPath();
+      ctx.arc(cx, y, 8, 0, Math.PI * 2);
+      if (ready) {
+        ctx.fillStyle = mineCd > 0 ? 'rgba(251,191,36,0.45)' : '#fbbf24';
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.10)';
+      }
+      ctx.fill();
+
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = ready ? 'rgba(251,191,36,0.9)' : 'rgba(255,255,255,0.16)';
+      ctx.stroke();
+
+      if (ready && i === 0 && mineCd > 0) {
+        const prog = 1 - mineCd / CFG.mineCooldown;
+        ctx.beginPath();
+        ctx.arc(cx, y, 11, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+        ctx.strokeStyle = 'rgba(251,191,36,0.9)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function render() {
+    drawBackground();
+
+    ctx.save();
+    if (shake > 0.5) {
+      ctx.translate(rand(-shake, shake), rand(-shake, shake));
+    }
+
+    // 地雷（在底层）
+    for (const m of mines) drawMine(m);
+
+    // 敌人
+    for (const e of enemies) drawEnemy(e);
+
+    // 玩家
+    if (player) drawPlayer();
+
+    // 爆炸和粒子在最上层
+    drawExplosions();
+    drawParticles();
+
+    ctx.restore();
+
+    // 受击闪屏
+    if (flash > 0.01) {
+      ctx.fillStyle = `rgba(255, 60, 60, ${flash * 0.26})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    drawFloats();
+    drawUI();
+  }
+
+  /* ================= 主循环 ================= */
+  function loop(now) {
+    if (state !== 'playing') {
+      rafId = null;
+      return;
+    }
+
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+
+    update(dt);
+    render();
+
+    if (state === 'playing') {
+      rafId = requestAnimationFrame(loop);
+    }
+  }
+
+  /* ================= 输入 ================= */
+  window.addEventListener('keydown', (e) => {
+    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      e.preventDefault();
+    }
+
+    keys[e.code] = true;
+
+    if (e.code === 'KeyR' && !e.repeat) {
+      e.preventDefault();
+      startGame();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    keys[e.code] = false;
+  });
+
+  window.addEventListener('blur', () => {
+    keys = {};
+  });
+
+  canvas.addEventListener('mousemove', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (state === 'playing') tryPlaceMine();
+  });
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  startBtn.addEventListener('click', () => {
+    startGame();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.code === 'Space' || e.code === 'Enter') && state !== 'playing') {
+      // 空格在 ready / over 时也能开始（避免和埋雷冲突）
+      if (!e.repeat) startGame();
+    }
+  });
+
+  /* ================= 初始化 ================= */
+  resize();
+  resetGame();
+  drawBackground();
+  drawUI();
+
+})();
+</script>
+</body>
+</html>

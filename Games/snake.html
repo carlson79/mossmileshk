@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>贪吃蛇</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 16px;
+    background: radial-gradient(1200px 600px at 50% -10%, #16233d, #0b1220);
+    color: #e2e8f0;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .hud {
+    width: min(92vw, 400px);
+    display: flex;
+    justify-content: space-between;
+    font-size: 14px;
+    color: #7c8ba3;
+    letter-spacing: .05em;
+  }
+  .hud b {
+    color: #e2e8f0;
+    font-size: 18px;
+    font-variant-numeric: tabular-nums;
+    margin-left: 4px;
+  }
+
+  .stage {
+    position: relative;
+    width: min(92vw, 400px);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 0 0 1px #1e2d4a, 0 20px 40px -20px #000;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    touch-action: none;
+  }
+
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    text-align: center;
+    padding: 20px;
+    background: rgba(9, 15, 28, .74);
+    backdrop-filter: blur(3px);
+  }
+  .overlay.show { display: flex; }
+  .ov-title { font-size: 24px; font-weight: 700; letter-spacing: .08em; }
+  .ov-sub { font-size: 14px; color: #9fb0c9; line-height: 1.7; }
+
+  .tip {
+    font-size: 12px;
+    color: #64748b;
+    text-align: center;
+    line-height: 1.7;
+  }
+</style>
+</head>
+<body>
+
+  <div class="hud">
+    <div>得分<b id="score">0</b></div>
+    <div>最高<b id="best">0</b></div>
+  </div>
+
+  <div class="stage">
+    <canvas id="game"></canvas>
+    <div class="overlay show" id="overlay">
+      <div class="ov-title" id="ovTitle">贪吃蛇</div>
+      <div class="ov-sub" id="ovSub">按 空格 / 方向键 开始</div>
+    </div>
+  </div>
+
+  <div class="tip">方向键 / WASD 移动 · 空格 暂停 · R 重开</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------------- 基础配置 ---------------- */
+  const COLS = 20;          // 横向格子数
+  const ROWS = 20;          // 纵向格子数
+  const CELL = 20;          // 每格像素
+  const W = COLS * CELL;    // 逻辑宽度 400
+  const H = ROWS * CELL;    // 逻辑高度 400
+
+  const SPEED_START = 150;  // 初始每步间隔(ms)
+  const SPEED_MIN = 70;     // 最快间隔
+  const SPEED_STEP = 3;     // 每吃一个加速多少
+  const SCORE_PER_FOOD = 10;
+
+  const BEST_KEY = 'snake.best';
+
+  /* ---------------- Canvas 初始化 ---------------- */
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.min(window.devicePixelRatio || 1, 3);
+
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  /* ---------------- DOM ---------------- */
+  const elScore = document.getElementById('score');
+  const elBest = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ovTitle');
+  const ovSub = document.getElementById('ovSub');
+
+  /* ---------------- 游戏状态 ---------------- */
+  // 'ready' | 'running' | 'paused' | 'over'
+  let state = 'ready';
+  let snake = [];
+  let dir = { x: 1, y: 0 };
+  let dirQueue = [];        // 输入缓冲，避免一帧内多次转向出错
+  let food = null;
+  let score = 0;
+  let speed = SPEED_START;
+  let timerId = null;
+
+  let best = 0;
+  try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { best = 0; }
+
+  /* ---------------- 工具 ---------------- */
+  function rr(x, y, w, h, r) {
+    // 手写圆角矩形路径，兼容性比 ctx.roundRect 更好
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function updateHud() {
+    elScore.textContent = score;
+    elBest.textContent = best;
+  }
+
+  function updateOverlay() {
+    if (state === 'running') {
+      overlay.classList.remove('show');
+      return;
+    }
+    overlay.classList.add('show');
+    if (state === 'ready') {
+      ovTitle.textContent = '贪吃蛇';
+      ovSub.textContent = '按 空格 / 方向键 开始';
+    } else if (state === 'paused') {
+      ovTitle.textContent = '已暂停';
+      ovSub.textContent = '按 空格 继续';
+    } else if (state === 'over') {
+      ovTitle.textContent = '游戏结束';
+      ovSub.innerHTML = `本局得分 <b>${score}</b> · 最高 <b>${best}</b><br>按 空格 / R 重开`;
+    }
+  }
+
+  /* ---------------- 食物 ---------------- */
+  function placeFood() {
+    const occupied = new Set(snake.map(s => s.y * COLS + s.x));
+    const empty = [];
+    for (let i = 0; i < COLS * ROWS; i++) {
+      if (!occupied.has(i)) empty.push(i);
+    }
+    if (empty.length === 0) {   // 通关（几乎不可能）
+      food = null;
+      return;
+    }
+    const idx = empty[Math.floor(Math.random() * empty.length)];
+    food = { x: idx % COLS, y: Math.floor(idx / COLS) };
+  }
+
+  /* ---------------- 重置 ---------------- */
+  function reset() {
+    clearTimeout(timerId);
+    timerId = null;
+
+    snake = [
+      { x: 10, y: 10 },
+      { x: 9,  y: 10 },
+      { x: 8,  y: 10 },
+    ];
+    dir = { x: 1, y: 0 };
+    dirQueue = [];
+    score = 0;
+    speed = SPEED_START;
+    state = 'ready';
+
+    placeFood();
+    updateHud();
+    updateOverlay();
+    render();
+  }
+
+  /* ---------------- 循环控制 ---------------- */
+  function schedule() {
+    clearTimeout(timerId);
+    timerId = setTimeout(tick, speed);
+  }
+
+  function tick() {
+    if (state !== 'running') return;
+    step();
+    if (state === 'running') schedule();
+  }
+
+  function start() {
+    if (state !== 'ready') return;
+    state = 'running';
+    updateOverlay();
+    schedule();
+  }
+
+  function pause() {
+    if (state !== 'running') return;
+    state = 'paused';
+    clearTimeout(timerId);
+    timerId = null;
+    updateOverlay();
+  }
+
+  function resume() {
+    if (state !== 'paused') return;
+    state = 'running';
+    updateOverlay();
+    schedule();
+  }
+
+  function gameOver() {
+    state = 'over';
+    clearTimeout(timerId);
+    timerId = null;
+
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+    }
+    updateHud();
+    updateOverlay();
+  }
+
+  function restart() {
+    reset();
+    state = 'running';
+    updateOverlay();
+    schedule();
+  }
+
+  /* ---------------- 一步逻辑 ---------------- */
+  function step() {
+    // 取出一个缓冲的方向
+    if (dirQueue.length > 0) {
+      dir = dirQueue.shift();
+    }
+
+    const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+
+    // 撞墙
+    if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS) {
+      gameOver();
+      return;
+    }
+
+    const willEat = food && head.x === food.x && head.y === food.y;
+
+    // 撞自己：不吃食物时尾巴会移走，所以可以排除最后一节
+    const body = willEat ? snake : snake.slice(0, -1);
+    if (body.some(s => s.x === head.x && s.y === head.y)) {
+      gameOver();
+      return;
+    }
+
+    snake.unshift(head);
+
+    if (willEat) {
+      score += SCORE_PER_FOOD;
+      speed = Math.max(SPEED_MIN, speed - SPEED_STEP);
+      placeFood();
+      updateHud();
+    } else {
+      snake.pop();
+    }
+
+    render();
+  }
+
+  /* ---------------- 方向输入 ---------------- */
+  function pushDir(nd) {
+    // 以「最后一个待处理方向」为基准判断，防止连续快速按键导致反向自杀
+    const last = dirQueue.length > 0 ? dirQueue[dirQueue.length - 1] : dir;
+    if (nd.x === -last.x && nd.y === -last.y) return;  // 反向，忽略
+    if (nd.x === last.x && nd.y === last.y) return;    // 重复，忽略
+    if (dirQueue.length < 2) dirQueue.push(nd);
+  }
+
+  const KEY_DIRS = {
+    arrowup:    { x: 0,  y: -1 },
+    arrowdown:  { x: 0,  y: 1 },
+    arrowleft:  { x: -1, y: 0 },
+    arrowright: { x: 1,  y: 0 },
+    w: { x: 0,  y: -1 },
+    s: { x: 0,  y: 1 },
+    a: { x: -1, y: 0 },
+    d: { x: 1,  y: 0 },
+  };
+
+  window.addEventListener('keydown', (e) => {
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase();
+
+    if (KEY_DIRS[key]) {
+      e.preventDefault();
+      if (state === 'ready') start();
+      if (state === 'running') pushDir(KEY_DIRS[key]);
+      return;
+    }
+
+    if (e.key === ' ') {
+      e.preventDefault();
+      if (state === 'ready') start();
+      else if (state === 'running') pause();
+      else if (state === 'paused') resume();
+      else if (state === 'over') restart();
+      return;
+    }
+
+    if (key === 'r') {
+      e.preventDefault();
+      restart();
+    }
+  });
+
+  /* ---------------- 触屏：滑动转向 / 点击开始 ---------------- */
+  let touchStart = null;
+
+  canvas.addEventListener('touchstart', (e) => {
+    const t = e.changedTouches[0];
+    touchStart = { x: t.clientX, y: t.clientY };
+    e.preventDefault();
+  }, { passive: false });
+
+  canvas.addEventListener('touchend', (e) => {
+    if (!touchStart) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStart.x;
+    const dy = t.clientY - touchStart.y;
+    touchStart = null;
+    e.preventDefault();
+
+    // 视为点击
+    if (Math.hypot(dx, dy) < 20) {
+      if (state === 'ready') start();
+      else if (state === 'running') pause();
+      else if (state === 'paused') resume();
+      else if (state === 'over') restart();
+      return;
+    }
+
+    const nd = Math.abs(dx) > Math.abs(dy)
+      ? { x: dx > 0 ? 1 : -1, y: 0 }
+      : { x: 0, y: dy > 0 ? 1 : -1 };
+
+    if (state === 'ready') start();
+    if (state === 'running') pushDir(nd);
+  }, { passive: false });
+
+  /* ---------------- 渲染 ---------------- */
+  function render() {
+    // 背景
+    ctx.fillStyle = '#0f1a2e';
+    ctx.fillRect(0, 0, W, H);
+
+    // 棋盘格
+    ctx.fillStyle = '#132039';
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if ((x + y) % 2 === 0) {
+          ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        }
+      }
+    }
+
+    // 食物
+    if (food) {
+      const cx = (food.x + 0.5) * CELL;
+      const cy = (food.y + 0.5) * CELL;
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(cx, cy, CELL / 2 - 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath();
+      ctx.arc(cx - 2.5, cy - 2.5, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 蛇身
+    const n = snake.length;
+    for (let i = n - 1; i >= 0; i--) {
+      const s = snake[i];
+      const t = n > 1 ? i / (n - 1) : 0;
+      ctx.fillStyle = i === 0
+        ? '#86efac'
+        : `hsl(${160 + 34 * t}, 62%, ${58 - 26 * t}%)`;
+      rr(s.x * CELL + 1, s.y * CELL + 1, CELL - 2, CELL - 2, i === 0 ? 6 : 5);
+    }
+
+    // 蛇头眼睛
+    const head = snake[0];
+    if (head) {
+      const cx = (head.x + 0.5) * CELL;
+      const cy = (head.y + 0.5) * CELL;
+      const fx = dir.x * 3, fy = dir.y * 3;
+      const px = dir.x === 0 ? 4 : 0;
+      const py = dir.y === 0 ? 4 : 0;
+      ctx.fillStyle = '#0b1220';
+      ctx.beginPath(); ctx.arc(cx + fx + px, cy + fy + py, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + fx - px, cy + fy - py, 2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  /* ---------------- 启动 ---------------- */
+  updateHud();
+  reset();
+
+})();
+</script>
+</body>
+</html>

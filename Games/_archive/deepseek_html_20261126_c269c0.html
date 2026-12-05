@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Duel · 决斗</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0e14;display:grid;place-items:center;
+    font-family:system-ui,sans-serif;color:#e6e9f0;overflow:hidden}
+  canvas{background:#161b26;border-radius:14px;box-shadow:0 10px 40px #000a;cursor:crosshair}
+  #hint{position:fixed;bottom:10px;font-size:13px;color:#7c8699}
+</style>
+</head>
+<body>
+<canvas id="c" width="900" height="600"></canvas>
+<div id="hint">WASD 移动 · 鼠标瞄准 · 按住左键挥砍</div>
+<script>
+(() => {
+  'use strict';
+
+  const W = 900, H = 600;
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  const CFG = {
+    speed: 230,          // 移动速度 px/s
+    radius: 16,          // 身体半径
+    maxHp: 100,
+    atkCd: 0.65,         // 攻击冷却（秒）
+    atkAnim: 0.22,       // 挥砍动画时长
+    atkRange: 78,        // 攻击距离（不含身体半径）
+    atkHalfAngle: 0.86,  // 攻击扇形半角（弧度，约 49°）
+    atkDmg: 22,
+    respawn: 2.0,        // 复活等待（秒）
+    botCount: 3
+  };
+
+  // ---------- 工具 ----------
+  const nowSec = () => performance.now() / 1000;
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  function angDiff(a, b) {           // 归一化到 [-π, π]
+    let d = a - b;
+    while (d >  Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+  function turnToward(cur, target, step) {  // 限速转向
+    const d = angDiff(target, cur);
+    if (Math.abs(d) <= step) return target;
+    return cur + Math.sign(d) * step;
+  }
+
+  // ---------- 输入 ----------
+  const keys = {};
+  let mouse = { x: W / 2, y: H / 2 };
+  let firing = false;
+
+  addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+  addEventListener('keyup',   e => { keys[e.key.toLowerCase()] = false; });
+  addEventListener('blur',    () => { for (const k in keys) keys[k] = false; firing = false; });
+
+  canvas.addEventListener('pointermove', e => {
+    const r = canvas.getBoundingClientRect();
+    mouse.x = (e.clientX - r.left) * (W / r.width);
+    mouse.y = (e.clientY - r.top)  * (H / r.height);
+  });
+  canvas.addEventListener('pointerdown', e => { if (e.button === 0) firing = true; });
+  addEventListener('pointerup',   e => { if (e.button === 0) firing = false; });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  // ---------- 玩家 ----------
+  let nextId = 0;
+  const players = [];
+  let me = null;
+
+  function makePlayer(x, y, isBot) {
+    const p = {
+      id: nextId++, x, y,
+      hp: CFG.maxHp, dir: 0,
+      cd: 0, anim: 0,
+      alive: true, respawnAt: 0,
+      isBot, kills: 0
+    };
+    players.push(p);
+    return p;
+  }
+
+  me = makePlayer(W * 0.3, H * 0.5, false);
+  for (let i = 0; i < CFG.botCount; i++) {
+    const a = (i / CFG.botCount) * Math.PI * 2;
+    makePlayer(W * 0.72 + Math.cos(a) * 110, H * 0.5 + Math.sin(a) * 110, true);
+  }
+
+  function respawn(p) {
+    p.alive = true;
+    p.hp = CFG.maxHp;
+    p.cd = 0;
+    p.anim = 0;
+    // 挑一个离其他存活玩家最远的位置
+    let best = { x: W / 2, y: H / 2 }, bestD = -1;
+    for (let i = 0; i < 24; i++) {
+      const x = rand(CFG.radius + 24, W - CFG.radius - 24);
+      const y = rand(CFG.radius + 24, H - CFG.radius - 24);
+      let minD = Infinity;
+      for (const o of players) {
+        if (o === p || !o.alive) continue;
+        minD = Math.min(minD, Math.hypot(o.x - x, o.y - y));
+      }
+      if (minD > bestD) { bestD = minD; best = { x, y }; }
+    }
+    p.x = best.x; p.y = best.y;
+  }
+
+  function nearestTarget(p) {
+    let best = null, bestD = Infinity;
+    for (const o of players) {
+      if (o === p || !o.alive) continue;
+      const d = Math.hypot(o.x - p.x, o.y - p.y);
+      if (d < bestD) { bestD = d; best = o; }
+    }
+    return best;
+  }
+
+  function tryAttack(p) {
+    if (!p.alive || p.cd > 0) return;
+    p.cd = CFG.atkCd;
+    p.anim = CFG.atkAnim;
+
+    for (const o of players) {
+      if (o === p || !o.alive) continue;
+      const dx = o.x - p.x, dy = o.y - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > CFG.atkRange + CFG.radius) continue;                 // 超出距离
+      const diff = Math.abs(angDiff(Math.atan2(dy, dx), p.dir));
+      if (diff > CFG.atkHalfAngle) continue;                          // 不在扇形内
+
+      o.hp -= CFG.atkDmg;
+      if (o.hp <= 0) {
+        o.hp = 0;
+        o.alive = false;
+        o.respawnAt = nowSec() + CFG.respawn;
+        p.kills++;
+      }
+    }
+  }
+
+  // ---------- 更新 ----------
+  function update(dt) {
+    const t = nowSec();
+
+    for (const p of players) {
+      // 死亡 → 等待复活
+      if (!p.alive) {
+        if (t >= p.respawnAt) respawn(p);
+        continue;
+      }
+
+      p.cd   = Math.max(0, p.cd - dt);
+      p.anim = Math.max(0, p.anim - dt);
+
+      let mx = 0, my = 0;
+
+      if (p === me) {
+        // ---- 玩家 ----
+        if (keys['w']) my -= 1;
+        if (keys['s']) my += 1;
+        if (keys['a']) mx -= 1;
+        if (keys['d']) mx += 1;
+        p.dir = Math.atan2(mouse.y - p.y, mouse.x - p.x);
+        if (firing) tryAttack(p);
+      } else {
+        // ---- 机器人 ----
+        const target = nearestTarget(p);
+        if (target) {
+          const dx = target.x - p.x, dy = target.y - p.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const want = Math.atan2(dy, dx);
+          p.dir = turnToward(p.dir, want, 7 * dt);   // 转向有延迟，不会瞬间锁头
+
+          if (d > 130)       { mx =  dx / d; my =  dy / d; }   // 靠近
+          else if (d < 85)   { mx = -dx / d; my = -dy / d; }   // 太近后退
+          else               { mx = -dy / d; my =  dx / d; }   // 保持距离侧移
+
+          if (d < CFG.atkRange + CFG.radius &&
+              Math.abs(angDiff(want, p.dir)) < 0.6) {
+            tryAttack(p);
+          }
+        }
+      }
+
+      // 归一化 + 位移
+      const len = Math.hypot(mx, my);
+      if (len > 0) { mx /= len; my /= len; }
+      p.x = clamp(p.x + mx * CFG.speed * dt, CFG.radius, W - CFG.radius);
+      p.y = clamp(p.y + my * CFG.speed * dt, CFG.radius, H - CFG.radius);
+    }
+
+    // 圆形碰撞分离
+    for (let i = 0; i < players.length; i++) {
+      for (let j = i + 1; j < players.length; j++) {
+        const a = players[i], b = players[j];
+        if (!a.alive || !b.alive) continue;
+        let dx = b.x - a.x, dy = b.y - a.y;
+        let d = Math.hypot(dx, dy);
+        const minD = CFG.radius * 2;
+        if (d > 0 && d < minD) {
+          const push = (minD - d) / 2;
+          dx /= d; dy /= d;
+          a.x -= dx * push; a.y -= dy * push;
+          b.x += dx * push; b.y += dy * push;
+        }
+      }
+    }
+  }
+
+  // ---------- 渲染 ----------
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+
+    // 网格
+    ctx.strokeStyle = '#1e2533';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 60) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, H); }
+    for (let y = 0; y <= H; y += 60) { ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); }
+    ctx.stroke();
+
+    for (const p of players) {
+      // 死亡占位圈
+      if (!p.alive) {
+        ctx.globalAlpha = 0.3;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, CFG.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = '#7c8699';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        continue;
+      }
+
+      // 挥砍扇形
+      if (p.anim > 0) {
+        const k = p.anim / CFG.atkAnim;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.arc(p.x, p.y, CFG.atkRange + CFG.radius,
+                p.dir - CFG.atkHalfAngle, p.dir + CFG.atkHalfAngle);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(255,224,130,${0.38 * k})`;
+        ctx.fill();
+      }
+
+      // 身体
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, CFG.radius, 0, Math.PI * 2);
+      ctx.fillStyle = p === me ? '#4fc3f7' : '#ef6f6c';
+      ctx.fill();
+      if (p === me) {
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+
+      // 朝向
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + Math.cos(p.dir) * (CFG.radius + 12),
+                 p.y + Math.sin(p.dir) * (CFG.radius + 12));
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // 血条
+      const bw = 46, bh = 6, by = p.y - CFG.radius - 18;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(p.x - bw / 2, by, bw, bh);
+      ctx.fillStyle = p.hp > 55 ? '#6ee7a0' : p.hp > 25 ? '#f2c46d' : '#ef6f6c';
+      ctx.fillRect(p.x - bw / 2, by, bw * (p.hp / CFG.maxHp), bh);
+
+      // 名字 / 战绩
+      ctx.fillStyle = p === me ? '#9be3ff' : '#ffb3b1';
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p === me ? `你 ×${p.kills}` : `Bot ×${p.kills}`, p.x, by - 6);
+    }
+
+    ctx.textAlign = 'left';
+  }
+
+  // ---------- 主循环 ----------
+  let last = performance.now();
+  function loop(ts) {
+    const dt = Math.min((ts - last) / 1000, 0.05);   // 防止切标签后跳帧
+    last = ts;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

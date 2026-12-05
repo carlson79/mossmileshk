@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>开火车</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#131a24;
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    user-select:none;-webkit-user-select:none}
+  canvas{display:block}
+  #hud{position:fixed;left:18px;top:14px;color:#dfe8f5;font-size:14px;
+    line-height:1.85;letter-spacing:.5px;text-shadow:0 2px 8px #000;pointer-events:none}
+  #hud .big{font-size:28px;font-weight:700;color:#ffd45e;font-variant-numeric:tabular-nums}
+  #hud .warn{color:#ff6b6b;font-weight:700}
+  #over{position:fixed;inset:0;display:none;place-items:center;
+    background:rgba(8,11,17,.82);color:#fff;text-align:center}
+  #over.show{display:grid}
+  #over h2{margin:0 0 6px;font-size:32px;color:#ff6b6b}
+  #over p{margin:4px 0;font-size:17px;color:#cfd8e6}
+  #over b{color:#ffd45e;font-size:22px}
+  #over button{margin-top:24px;padding:12px 36px;font-size:17px;border:0;
+    border-radius:10px;background:#ffd45e;color:#2a1f00;font-weight:700;cursor:pointer}
+  #over button:active{transform:scale(.97)}
+  #tip{position:fixed;left:0;right:0;bottom:18px;text-align:center;
+    color:#6d7b91;font-size:13px;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<div id="tip">↑ / W 加速　　↓ / S 刹车</div>
+<div id="over"><div>
+  <h2>脱轨了！</h2>
+  <p>行驶距离 <b id="ores">0</b> 米</p>
+  <button id="btn">再开一次</button>
+</div></div>
+
+<script>
+(function () {
+'use strict';
+
+/* ============ 画布 ============ */
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  cvs.width  = Math.round(W * DPR);
+  cvs.height = Math.round(H * DPR);
+  cvs.style.width  = W + 'px';
+  cvs.style.height = H + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ============ 可调参数 ============ */
+const STEP       = 8;     // 轨道采样步长(世界单位)
+const SCALE      = 1.15;  // 画面缩放
+const MAXV       = 210;   // 最高速度
+const ACC_LIMIT  = 210;   // 离心力上限，越小越容易脱轨
+const THROTTLE   = 140;   // 加速度
+const BRAKE      = 240;   // 刹车减速度
+const DRAG       = 0.45;  // 空气阻力系数
+
+/* ============ 轨道生成 ============ */
+let pts = [];
+
+// 用三条不同频率的正弦叠加出「平滑但有变化」的曲率
+function curvatureAt(s) {
+  const ramp = Math.min(1, Math.max(0, (s - 300) / 600)); // 开局先给一段直道
+  const c = Math.sin(s * 0.0030)       * 0.0040 +
+            Math.sin(s * 0.0070 + 1.7) * 0.0016 +
+            Math.sin(s * 0.0140 + 0.4) * 0.0007;
+  return c * ramp;
+}
+
+function genTo(targetS) {
+  while ((pts.length - 1) * STEP < targetS) {
+    const i = pts.length - 1;
+    const p = pts[i];
+    const a = p.a + curvatureAt(i * STEP) * STEP;
+    pts.push({
+      x: p.x + Math.cos(a) * STEP,
+      y: p.y + Math.sin(a) * STEP,
+      a: a
+    });
+  }
+}
+
+function posAt(s) {
+  let t = s / STEP;
+  if (t < 0) t = 0;
+  let i = Math.floor(t);
+  if (i > pts.length - 2) i = pts.length - 2;
+  const f = t - i;
+  const p0 = pts[i], p1 = pts[i + 1];
+  return {
+    x: p0.x + (p1.x - p0.x) * f,
+    y: p0.y + (p1.y - p0.y) * f,
+    a: p0.a + (p1.a - p0.a) * f
+  };
+}
+
+function curvAt(s) {
+  let i = Math.floor(s / STEP);
+  if (i < 0) i = 0;
+  if (i > pts.length - 2) i = pts.length - 2;
+  return (pts[i + 1].a - pts[i].a) / STEP;
+}
+
+// 前方一段距离内的最低限速（用于 HUD 预警）
+function limitAhead(s) {
+  let m = Infinity;
+  for (let d = 0; d <= 340; d += 16) {
+    const c = Math.abs(curvAt(s + d));
+    if (c > 1e-5) {
+      const l = Math.sqrt(ACC_LIMIT / c);
+      if (l < m) m = l;
+    }
+  }
+  return m;
+}
+
+/* ============ 游戏状态 ============ */
+const CARS = [
+  { off:   0, len: 72, wid: 34, color: '#e2574c', dark: '#8e2f28', loco: true  },
+  { off:  66, len: 54, wid: 30, color: '#e8b13a', dark: '#8c6a1a' },
+  { off: 118, len: 54, wid: 30, color: '#5aa9e6', dark: '#2f6591' },
+  { off: 170, len: 54, wid: 30, color: '#6fc46f', dark: '#3d7c3d' }
+];
+
+let train, running, distance, danger;
+
+function reset() {
+  pts = [{ x: 0, y: 0, a: -Math.PI / 2 }];
+  genTo(2200);
+  train    = { s: 0, v: 0, limit: Infinity };
+  running  = true;
+  distance = 0;
+  danger   = 0;
+  document.getElementById('over').classList.remove('show');
+}
+
+function derail() {
+  running = false;
+  document.getElementById('ores').textContent = Math.round(distance / 10);
+  document.getElementById('over').classList.add('show');
+}
+
+/* ============ 输入 ============ */
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === ' ') { e.preventDefault(); if (!running) reset(); }
+  if (['arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase()))
+    e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+document.getElementById('btn').addEventListener('click', reset);
+
+/* ============ 更新 ============ */
+function update(dt) {
+  const up   = keys['arrowup']   || keys['w'];
+  const down = keys['arrowdown'] || keys['s'];
+
+  let acc = 0;
+  if (up)   acc += THROTTLE;
+  if (down) acc -= BRAKE;
+  acc -= train.v * DRAG;
+
+  train.v = Math.max(0, Math.min(MAXV, train.v + acc * dt));
+  train.s += train.v * dt;
+  distance = train.s;
+
+  genTo(train.s + 2400);
+
+  // 弯道限速
+  const c = Math.abs(curvAt(train.s));
+  train.limit = c > 1e-5 ? Math.sqrt(ACC_LIMIT / c) : Infinity;
+
+  // 超速判定：轻微超速累积危险度，严重超速直接脱轨
+  if (train.v > train.limit * 1.25) {
+    derail(); return;
+  } else if (train.v > train.limit) {
+    danger += dt * (train.v / train.limit - 1) * 6;
+    if (danger >= 1) { derail(); return; }
+  } else {
+    danger = Math.max(0, danger - dt * 1.5);
+  }
+}
+
+/* ============ 绘制工具 ============ */
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y,     x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x,     y + h, r);
+  ctx.arcTo(x,     y + h, x,     y,     r);
+  ctx.arcTo(x,     y,     x + w, y,     r);
+  ctx.closePath();
+}
+
+/* ============ 绘制 ============ */
+function drawTrack() {
+  const s0 = train.s - 620;
+  const s1 = train.s + 1500;
+
+  let i0 = Math.max(0, Math.floor(s0 / STEP));
+  let i1 = Math.min(pts.length - 1, Math.ceil(s1 / STEP));
+
+  // 路基
+  ctx.beginPath();
+  ctx.moveTo(pts[i0].x, pts[i0].y);
+  for (let i = i0 + 1; i <= i1; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 32;
+  ctx.strokeStyle = '#28303d';
+  ctx.stroke();
+
+  // 枕木
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#5a6577';
+  const from = Math.ceil(s0 / 16) * 16;
+  for (let s = from; s < s1; s += 16) {
+    const q = posAt(s);
+    const px = -Math.sin(q.a), py = Math.cos(q.a);
+    ctx.beginPath();
+    ctx.moveTo(q.x + px * 13, q.y + py * 13);
+    ctx.lineTo(q.x - px * 13, q.y - py * 13);
+    ctx.stroke();
+  }
+
+  // 两条钢轨
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#8b96a8';
+  for (const side of [-7, 7]) {
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const p = pts[i];
+      const px = -Math.sin(p.a) * side, py = Math.cos(p.a) * side;
+      if (i === i0) ctx.moveTo(p.x + px, p.y + py);
+      else          ctx.lineTo(p.x + px, p.y + py);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawCar(x, y, a, c) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(a);
+
+  // 阴影
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  rr(-c.len / 2 + 4, -c.wid / 2 + 6, c.len, c.wid, 10);
+  ctx.fill();
+
+  // 描边 + 车身
+  ctx.fillStyle = c.dark;
+  rr(-c.len / 2, -c.wid / 2, c.len, c.wid, 10);
+  ctx.fill();
+  ctx.fillStyle = c.color;
+  rr(-c.len / 2 + 2.5, -c.wid / 2 + 2.5, c.len - 5, c.wid - 5, 7);
+  ctx.fill();
+
+  // 车窗
+  ctx.fillStyle = 'rgba(20,30,45,.75)';
+  if (c.loco) {
+    rr(c.len / 2 - 20, -c.wid / 2 + 6, 12, c.wid - 12, 3);
+    ctx.fill();
+    ctx.fillStyle = '#ffe9a8';
+    ctx.beginPath();
+    ctx.arc(c.len / 2 - 6, 0, 4, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    const n = 4;
+    const gap = (c.len - 16) / n;
+    for (let i = 0; i < n; i++) {
+      rr(-c.len / 2 + 8 + i * gap, -c.wid / 2 + 7, gap - 5, c.wid - 14, 3);
+      ctx.fill();
+    }
+  }
+
+  // 车轮
+  ctx.fillStyle = '#1b2029';
+  for (const wx of [-c.len * 0.28, c.len * 0.28]) {
+    for (const wy of [-c.wid / 2 + 3, c.wid / 2 - 3]) {
+      ctx.beginPath();
+      ctx.arc(wx, wy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawTrain() {
+  for (let i = CARS.length - 1; i >= 0; i--) {
+    const c = CARS[i];
+    const q = posAt(train.s - c.off);
+    drawCar(q.x, q.y, q.a, c);
+  }
+}
+
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  ctx.fillStyle = '#131a24';
+  ctx.fillRect(0, 0, W, H);
+
+  const p = posAt(train.s);
+
+  ctx.save();
+  ctx.translate(W / 2, H * 0.68);
+  ctx.scale(SCALE, SCALE);
+  ctx.rotate(-p.a - Math.PI / 2);   // 让车头永远朝屏幕上方
+  ctx.translate(-p.x, -p.y);
+
+  drawTrack();
+  drawTrain();
+
+  ctx.restore();
+
+  // 危险度红屏
+  if (danger > 0.02) {
+    ctx.fillStyle = 'rgba(255,60,60,' + (danger * 0.32).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  drawHUD();
+}
+
+const hudEl = document.getElementById('hud');
+let lastHud = '';
+
+function drawHUD() {
+  const spd  = Math.round(train.v);
+  const lim  = limitAhead(train.s);
+  const over = spd > lim;
+
+  let html = '<div class="big">' + spd + ' <span style="font-size:15px">km/h</span></div>';
+  html += '<div>距离 ' + Math.round(distance / 10) + ' m</div>';
+  if (lim < 900) {
+    html += '<div class="' + (over ? 'warn' : '') + '">前方弯道限速 ' + Math.round(lim) + '</div>';
+  } else {
+    html += '<div style="color:#5d6a7d">前方直道</div>';
+  }
+  if (html !== lastHud) { hudEl.innerHTML = html; lastHud = html; }
+}
+
+/* ============ 主循环 ============ */
+let lastT = performance.now();
+
+function loop(t) {
+  let dt = (t - lastT) / 1000;
+  lastT = t;
+  if (dt > 0.05) dt = 0.05;   // 防止切后台回来瞬移
+
+  if (running) {
+    // 拆成小步，保证高速时判定准确
+    const n = Math.max(1, Math.ceil(dt / 0.012));
+    for (let i = 0; i < n && running; i++) update(dt / n);
+  }
+
+  render();
+  requestAnimationFrame(loop);
+}
+
+reset();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>

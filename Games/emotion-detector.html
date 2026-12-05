@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>情绪识别</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --card: #181c26;
+    --line: #232a38;
+    --text: #e6e8ee;
+    --muted: #8b93a7;
+    --accent: #4f8cff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+    padding: 28px 20px 60px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+
+  header { margin-bottom: 20px; }
+  h1 { font-size: 24px; margin-bottom: 6px; }
+  .sub { color: var(--muted); font-size: 13.5px; }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 10px;
+    align-items: center; margin: 20px 0;
+  }
+  button {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    padding: 10px 18px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: .15s;
+  }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.ghost {
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+
+  #status { font-size: 13px; color: var(--muted); }
+  #status.error { color: #ff8f8f; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 760px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+
+  /* 视频区 */
+  .stage {
+    position: relative;
+    background: #0a0c12;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    aspect-ratio: 4 / 3;
+  }
+  .stage video {
+    width: 100%; height: 100%;
+    object-fit: cover;
+    display: block;
+    transform: scaleX(-1); /* 镜像，更自然 */
+  }
+  .stage canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  .placeholder {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 14px;
+    text-align: center; padding: 20px;
+  }
+
+  /* 情绪面板 */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px;
+  }
+  .primary {
+    text-align: center;
+    padding: 8px 0 18px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 16px;
+  }
+  .primary .emoji { font-size: 52px; line-height: 1; }
+  .primary .label {
+    font-size: 22px; font-weight: 700;
+    margin-top: 10px;
+  }
+  .primary .score {
+    font-size: 13px; color: var(--muted);
+    margin-top: 4px;
+  }
+
+  .bars { display: flex; flex-direction: column; gap: 10px; }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 52px 1fr 44px;
+    gap: 10px;
+    align-items: center;
+    font-size: 13px;
+  }
+  .bar-row .name { color: var(--muted); }
+  .bar-row.active .name { color: var(--text); font-weight: 600; }
+  .track {
+    height: 8px;
+    background: #0f1219;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    transition: width .18s ease-out;
+  }
+  .bar-row .pct {
+    text-align: right;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .bar-row.active .pct { color: var(--text); }
+
+  .note {
+    margin-top: 18px;
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  .note code {
+    background: #00000055;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>情绪识别</h1>
+    <div class="sub">所有计算都在你的浏览器本地完成，画面不会上传到任何服务器。</div>
+  </header>
+
+  <div class="toolbar">
+    <button id="btnStart">开启摄像头</button>
+    <button id="btnStop" class="ghost" disabled>停止</button>
+    <span id="status">等待启动</span>
+  </div>
+
+  <div class="layout">
+    <div class="stage">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="overlay"></canvas>
+      <div class="placeholder" id="placeholder">点击「开启摄像头」开始</div>
+    </div>
+
+    <div class="panel">
+      <div class="primary">
+        <div class="emoji" id="mainEmoji">🙂</div>
+        <div class="label" id="mainLabel">—</div>
+        <div class="score" id="mainScore">尚未识别</div>
+      </div>
+      <div class="bars" id="bars"></div>
+    </div>
+  </div>
+
+  <div class="note">
+    提示：摄像头只能在 <code>https://</code> 或 <code>localhost</code> 下使用。
+    首次启动需要从 CDN 下载模型（约 2MB），稍等几秒。
+    本页面仅供个人娱乐，识别结果不构成任何心理或医疗判断。
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script>
+(function () {
+  const video       = document.getElementById('video');
+  const overlay     = document.getElementById('overlay');
+  const ctx         = overlay.getContext('2d');
+  const placeholder = document.getElementById('placeholder');
+  const btnStart    = document.getElementById('btnStart');
+  const btnStop     = document.getElementById('btnStop');
+  const statusEl    = document.getElementById('status');
+  const barsEl      = document.getElementById('bars');
+  const mainEmoji   = document.getElementById('mainEmoji');
+  const mainLabel   = document.getElementById('mainLabel');
+  const mainScore   = document.getElementById('mainScore');
+
+  const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model';
+
+  const EMOTIONS = [
+    { key: 'neutral',   zh: '平静', emoji: '😐', color: '#8b93a7' },
+    { key: 'happy',     zh: '开心', emoji: '😄', color: '#ffcc4d' },
+    { key: 'sad',       zh: '悲伤', emoji: '😢', color: '#5b8def' },
+    { key: 'angry',     zh: '愤怒', emoji: '😠', color: '#ff5c5c' },
+    { key: 'fearful',   zh: '恐惧', emoji: '😨', color: '#b06bff' },
+    { key: 'disgusted', zh: '厌恶', emoji: '🤢', color: '#6fbf73' },
+    { key: 'surprised', zh: '惊讶', emoji: '😮', color: '#ff9f43' },
+  ];
+  const EMOTION_MAP = Object.fromEntries(EMOTIONS.map(e => [e.key, e]));
+
+  // 初始化情绪条
+  const barRows = {};
+  EMOTIONS.forEach(e => {
+    const row = document.createElement('div');
+    row.className = 'bar-row';
+    row.dataset.key = e.key;
+    row.innerHTML = `
+      <span class="name">${e.zh}</span>
+      <div class="track"><div class="fill" style="background:${e.color}"></div></div>
+      <span class="pct">0%</span>
+    `;
+    barsEl.appendChild(row);
+    barRows[e.key] = {
+      row,
+      fill: row.querySelector('.fill'),
+      pct:  row.querySelector('.pct'),
+    };
+  });
+
+  let stream = null;
+  let running = false;
+  let busy = false;
+  let rafId = null;
+  let modelsLoaded = false;
+  let smoothed = null; // 滑动平均，减少抖动
+
+  function setStatus(text, isError) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle('error', !!isError);
+  }
+
+  async function loadModels() {
+    if (modelsLoaded) return;
+    setStatus('正在加载模型…');
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
+    modelsLoaded = true;
+  }
+
+  function syncCanvasSize() {
+    if (video.videoWidth && overlay.width !== video.videoWidth) {
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+    }
+  }
+
+  function smoothExpressions(expressions) {
+    const alpha = 0.3;
+    if (!smoothed) {
+      smoothed = { ...expressions };
+      return smoothed;
+    }
+    for (const key in expressions) {
+      smoothed[key] = smoothed[key] * (1 - alpha) + expressions[key] * alpha;
+    }
+    return smoothed;
+  }
+
+  function topOf(expressions) {
+    let best = EMOTIONS[0];
+    let bestScore = -1;
+    EMOTIONS.forEach(e => {
+      const s = expressions[e.key] ?? 0;
+      if (s > bestScore) { bestScore = s; best = e; }
+    });
+    return { ...best, score: bestScore };
+  }
+
+  function drawDetections(results) {
+    syncCanvasSize();
+    const w = overlay.width;
+    const h = overlay.height;
+    ctx.clearRect(0, 0, w, h);
+    if (!results.length) return;
+
+    results.forEach(res => {
+      const box = res.detection.box;
+      // 视频 CSS 镜像了，这里把 x 坐标翻转回对齐
+      const x  = w - (box.x + box.width);
+      const y  = box.y;
+      const bw = box.width;
+      const bh = box.height;
+
+      const top = topOf(res.expressions);
+
+      ctx.lineWidth = Math.max(3, w / 220);
+      ctx.strokeStyle = top.color;
+      ctx.strokeRect(x, y, bw, bh);
+
+      const text = `${top.zh} ${Math.round(top.score * 100)}%`;
+      const fontSize = Math.max(16, Math.round(w / 40));
+      ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+      const tw = ctx.measureText(text).width;
+      const padX = 8;
+      const labelH = fontSize + 10;
+
+      ctx.fillStyle = top.color;
+      ctx.fillRect(x, y - labelH, tw + padX * 2, labelH);
+      ctx.fillStyle = '#0f1117';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x + padX, y - labelH / 2);
+    });
+  }
+
+  function updatePanel(results) {
+    if (!results.length) {
+      mainEmoji.textContent = '🙂';
+      mainLabel.textContent = '—';
+      mainScore.textContent = '未检测到人脸';
+      EMOTIONS.forEach(e => {
+        barRows[e.key].fill.style.width = '0%';
+        barRows[e.key].pct.textContent = '0%';
+        barRows[e.key].row.classList.remove('active');
+      });
+      smoothed = null;
+      return;
+    }
+
+    // 取最大的人脸作为主结果
+    const main = results.reduce((a, b) =>
+      a.detection.box.area > b.detection.box.area ? a : b
+    );
+
+    const exps = smoothExpressions(main.expressions);
+    const top = topOf(exps);
+
+    mainEmoji.textContent = top.emoji;
+    mainLabel.textContent = top.zh;
+    mainScore.textContent = `置信度 ${Math.round(top.score * 100)}%`;
+    mainLabel.style.color = top.color;
+
+    EMOTIONS.forEach(e => {
+      const v = exps[e.key] ?? 0;
+      const r = barRows[e.key];
+      r.fill.style.width = (v * 100).toFixed(1) + '%';
+      r.pct.textContent = Math.round(v * 100) + '%';
+      r.row.classList.toggle('active', e.key === top.key);
+    });
+  }
+
+  async function tick() {
+    if (!running) return;
+    if (!busy && video.readyState >= 2) {
+      busy = true;
+      try {
+        const options = new faceapi.TinyFaceDetectorOptions({
+          inputSize: 320,
+          scoreThreshold: 0.4,
+        });
+        const results = await faceapi
+          .detectAllFaces(video, options)
+          .withFaceExpressions();
+        if (running) {
+          drawDetections(results);
+          updatePanel(results);
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        busy = false;
+      }
+    }
+    rafId = requestAnimationFrame(tick);
+  }
+
+  async function start() {
+    btnStart.disabled = true;
+    try {
+      await loadModels();
+      setStatus('正在打开摄像头…');
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+      placeholder.style.display = 'none';
+      running = true;
+      btnStop.disabled = false;
+      setStatus('识别中');
+      rafId = requestAnimationFrame(tick);
+    } catch (err) {
+      console.error(err);
+      let msg = '启动失败：' + err.message;
+      if (err.name === 'NotAllowedError') {
+        msg = '摄像头权限被拒绝，请在浏览器地址栏允许摄像头访问。';
+      } else if (err.name === 'NotFoundError') {
+        msg = '没有找到可用的摄像头设备。';
+      } else if (location.protocol !== 'https:' && location.hostname !== 'localhost') {
+        msg = '摄像头需要 HTTPS 或 localhost 环境才能使用。';
+      }
+      setStatus(msg, true);
+      btnStart.disabled = false;
+    }
+  }
+
+  function stop() {
+    running = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = null;
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+    video.srcObject = null;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    placeholder.style.display = 'flex';
+    btnStart.disabled = false;
+    btnStop.disabled = true;
+    smoothed = null;
+    setStatus('已停止');
+    updatePanel([]);
+  }
+
+  btnStart.addEventListener('click', start);
+  btnStop.addEventListener('click', stop);
+  window.addEventListener('beforeunload', () => {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+  });
+})();
+</script>
+</body>
+</html>

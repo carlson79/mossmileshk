@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>切西瓜</title>
+<style>
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: #0a0f14;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+
+  #game {
+    position: fixed;
+    inset: 0;
+    display: block;
+    cursor: crosshair;
+    touch-action: none;
+  }
+
+  #overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 24px;
+    text-align: center;
+    background: radial-gradient(circle at 50% 40%, rgba(16, 30, 24, .82), rgba(4, 8, 12, .94));
+    backdrop-filter: blur(6px);
+    color: #e2e8f0;
+  }
+
+  #overlay.hide { display: none; }
+
+  #ovTitle {
+    margin: 0;
+    font-size: clamp(28px, 7vw, 46px);
+    letter-spacing: .12em;
+    font-weight: 800;
+    background: linear-gradient(180deg, #a7f3d0, #4ade80 55%, #16a34a);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    text-shadow: 0 0 40px rgba(74, 222, 128, .25);
+  }
+
+  #ovText {
+    margin: 0;
+    font-size: clamp(13px, 3.4vw, 16px);
+    line-height: 1.9;
+    color: #9fb0c9;
+  }
+
+  #ovText b { color: #fbbf24; }
+
+  #startBtn {
+    margin-top: 8px;
+    padding: 14px 46px;
+    border: 0;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #86efac, #22c55e);
+    color: #05230f;
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: .1em;
+    cursor: pointer;
+    box-shadow: 0 10px 30px -10px rgba(34, 197, 94, .8);
+    transition: transform .12s ease, filter .12s ease;
+  }
+
+  #startBtn:hover { filter: brightness(1.08); transform: translateY(-2px); }
+  #startBtn:active { transform: translateY(1px) scale(.98); }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="overlay">
+  <h1 id="ovTitle">切西瓜</h1>
+  <p id="ovText">
+    按住鼠标（或手指）滑动，划过水果即可切开<br>
+    小心炸弹 · 别让水果掉下去
+  </p>
+  <button id="startBtn">开始游戏</button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ================= 画布 ================= */
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  let W = 0, H = 0, DPR = 1;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+
+  window.addEventListener('resize', resize);
+  resize();
+
+  /* ================= 常量 ================= */
+  const GRAVITY = 1450;
+  const MAX_LIVES = 3;
+  const COMBO_WINDOW = 0.7;
+  const TRAIL_LIFE = 150;
+
+  const BOMB_TYPE = { id: 'bomb', r: 30, outer: '#374151', inner: '#111827' };
+
+  const FRUIT_TYPES = [
+    { id: 'watermelon', r: 50, outer: '#1f7a33', inner: '#ef2b4a', seeds: true },
+    { id: 'orange',     r: 40, outer: '#f97316', inner: '#fdba74', segments: true },
+    { id: 'apple',      r: 38, outer: '#dc2626', inner: '#fecaca' },
+    { id: 'lemon',      r: 35, outer: '#eab308', inner: '#fef9c3', segments: true },
+    { id: 'kiwi',       r: 35, outer: '#6b4f2a', inner: '#a3e635', seeds: true },
+    { id: 'grape',      r: 28, outer: '#7c3aed', inner: '#ddd6fe' },
+  ];
+
+  /* ================= 状态 ================= */
+  let state = 'ready';           // ready | playing | over
+  let rafId = null;
+  let lastTime = 0;
+  let gameTime = 0;
+
+  let fruits = [];
+  let halves = [];
+  let particles = [];
+  let floats = [];
+  let trail = [];
+
+  let score = 0;
+  let best = 0;
+  let lives = MAX_LIVES;
+  let combo = 0;
+  let comboTimer = 0;
+
+  let spawnTimer = 1.0;
+  let spawnInterval = 1.15;
+  let lastWasBomb = false;
+
+  let shake = 0;
+  let flash = 0;
+
+  let pointerDown = false;
+  let lastPoint = null;
+
+  try { best = Number(localStorage.getItem('watermelon.best')) || 0; } catch (e) { best = 0; }
+
+  /* ================= DOM ================= */
+  const overlay = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ovTitle');
+  const ovText = document.getElementById('ovText');
+  const startBtn = document.getElementById('startBtn');
+
+  /* ================= 工具 ================= */
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy;
+    if (len2 === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+    t = clamp(t, 0, 1);
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  /* ================= 初始化一局 ================= */
+  function resetGame() {
+    fruits = [];
+    halves = [];
+    particles = [];
+    floats = [];
+    trail = [];
+
+    score = 0;
+    lives = MAX_LIVES;
+    combo = 0;
+    comboTimer = 0;
+    gameTime = 0;
+
+    spawnTimer = 1.0;
+    spawnInterval = 1.15;
+    lastWasBomb = false;
+
+    shake = 0;
+    flash = 0;
+
+    pointerDown = false;
+    lastPoint = null;
+  }
+
+  function startGame() {
+    resetGame();
+    state = 'playing';
+    overlay.classList.add('hide');
+    lastTime = performance.now();
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function gameOver() {
+    if (state !== 'playing') return;
+    state = 'over';
+
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem('watermelon.best', String(best)); } catch (e) {}
+    }
+
+    ovTitle.textContent = '游戏结束';
+    ovText.innerHTML = `本局得分 <b>${score}</b> · 最高 <b>${best}</b><br>切到了炸弹，或者水果掉太多了`;
+    startBtn.textContent = '再来一局';
+    overlay.classList.remove('hide');
+  }
+
+  /* ================= 生成水果 ================= */
+  function spawnFruit() {
+    if (state !== 'playing') return;
+
+    const bombChance = gameTime < 6 ? 0 : clamp(0.10 + gameTime * 0.0018, 0, 0.24);
+    const isBomb = !lastWasBomb && Math.random() < bombChance;
+    lastWasBomb = isBomb;
+
+    const type = isBomb
+      ? BOMB_TYPE
+      : FRUIT_TYPES[Math.floor(Math.random() * FRUIT_TYPES.length)];
+
+    const r = type.r;
+    const x = rand(W * 0.14, W * 0.86);
+    const y = H + r + 24;
+
+    const peakY = rand(H * 0.10, H * 0.38);
+    const rise = Math.max(120, y - peakY);
+    const vy = -Math.sqrt(2 * GRAVITY * rise);
+
+    // 朝屏幕中间偏一点，防止飞出画面
+    const centerBias = (W / 2 - x) / (W / 2);
+    const vx = centerBias * rand(80, 240) + rand(-70, 70);
+
+    fruits.push({
+      x, y, vx, vy, r,
+      type,
+      isBomb,
+      rot: rand(0, Math.PI * 2),
+      rotSpeed: rand(-2.4, 2.4),
+    });
+  }
+
+  /* ================= 切开 ================= */
+  function sliceAt(x1, y1, x2, y2) {
+    if (state !== 'playing') return;
+    if (!x1 && !y1 && !x2 && !y2) return;
+    if (Math.hypot(x2 - x1, y2 - y1) < 3) return;
+
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+
+    for (let i = fruits.length - 1; i >= 0; i--) {
+      const f = fruits[i];
+      if (distToSegment(f.x, f.y, x1, y1, x2, y2) < f.r * 0.95) {
+        fruits.splice(i, 1);
+
+        if (f.isBomb) {
+          explodeBomb(f);
+          gameOver();
+          return;
+        }
+
+        cutFruit(f, angle);
+      }
+    }
+  }
+
+  function cutFruit(f, angle) {
+    const perp = angle + Math.PI / 2;
+    const push = 190;
+
+    for (let k = 0; k < 2; k++) {
+      const dir = k === 0 ? perp : perp + Math.PI;
+      halves.push({
+        x: f.x,
+        y: f.y,
+        vx: f.vx * 0.45 + Math.cos(dir) * push,
+        vy: f.vy * 0.45 + Math.sin(dir) * push - 60,
+        r: f.r,
+        type: f.type,
+        rot: dir,
+        rotSpeed: rand(-4, 4),
+        life: 2.2,
+        maxLife: 2.2,
+      });
+    }
+
+    // 果汁飞溅
+    const colors = [f.type.inner, f.type.outer];
+    for (let i = 0; i < 16; i++) {
+      const a = rand(0, Math.PI * 2);
+      const s = rand(80, 340);
+      particles.push({
+        x: f.x,
+        y: f.y,
+        vx: Math.cos(a) * s + f.vx * 0.25,
+        vy: Math.sin(a) * s + f.vy * 0.25,
+        r: rand(2, 6.5),
+        life: rand(0.35, 0.85),
+        maxLife: 0.85,
+        color: colors[i % 2],
+      });
+    }
+
+    /* --- 计分 & 连击 --- */
+    if (comboTimer > 0) combo++;
+    else combo = 1;
+    comboTimer = COMBO_WINDOW;
+
+    const gained = 10 + (combo - 1) * 5;
+    score += gained;
+
+    floats.push({
+      x: f.x,
+      y: f.y,
+      text: '+' + gained,
+      color: '#ffffff',
+      life: 0.85,
+      maxLife: 0.85,
+      size: 20,
+    });
+
+    if (combo >= 2) {
+      floats.push({
+        x: f.x,
+        y: f.y - 44,
+        text: '连击 x' + combo,
+        color: '#fbbf24',
+        life: 1.0,
+        maxLife: 1.0,
+        size: 26,
+      });
+    }
+  }
+
+  function explodeBomb(b) {
+    shake = 22;
+    flash = 1;
+
+    for (let i = 0; i < 70; i++) {
+      const a = rand(0, Math.PI * 2);
+      const s = rand(120, 720);
+      particles.push({
+        x: b.x,
+        y: b.y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        r: rand(2, 8),
+        life: rand(0.4, 1.1),
+        maxLife: 1.1,
+        color: i % 3 === 0 ? '#fbbf24' : (i % 3 === 1 ? '#f97316' : '#6b7280'),
+      });
+    }
+  }
+
+  /* ================= 更新 ================= */
+  function update(dt) {
+    gameTime += dt;
+
+    // 生成节奏：随时间加快
+    spawnInterval = clamp(1.15 - gameTime * 0.012, 0.45, 1.15);
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnFruit();
+
+      // 后期偶尔一次多连发
+      if (gameTime > 18 && Math.random() < 0.35) {
+        setTimeout(() => { if (state === 'playing') spawnFruit(); }, 130);
+      }
+
+      spawnTimer = spawnInterval * rand(0.72, 1.3);
+    }
+
+    /* --- 完整水果 --- */
+    for (let i = fruits.length - 1; i >= 0; i--) {
+      const f = fruits[i];
+      f.vy += GRAVITY * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot += f.rotSpeed * dt;
+
+      if (f.y - f.r > H + 40 && f.vy > 0) {
+        fruits.splice(i, 1);
+        if (!f.isBomb) {
+          lives--;
+          flash = Math.max(flash, 0.55);
+          if (lives <= 0) {
+            lives = 0;
+            gameOver();
+            return;
+          }
+        }
+      }
+    }
+
+    /* --- 半块 --- */
+    for (let i = halves.length - 1; i >= 0; i--) {
+      const h = halves[i];
+      h.vy += GRAVITY * dt;
+      h.x += h.vx * dt;
+      h.y += h.vy * dt;
+      h.rot += h.rotSpeed * dt;
+      h.life -= dt;
+
+      if (h.life <= 0 || h.y - h.r > H + 60) {
+        halves.splice(i, 1);
+      }
+    }
+
+    /* --- 粒子 --- */
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.vy += GRAVITY * 0.55 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.985;
+      p.life -= dt;
+
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    /* --- 浮动文字 --- */
+    for (let i = floats.length - 1; i >= 0; i--) {
+      const t = floats[i];
+      t.y -= 52 * dt;
+      t.life -= dt;
+      if (t.life <= 0) floats.splice(i, 1);
+    }
+
+    /* --- 连击计时 --- */
+    if (comboTimer > 0) {
+      comboTimer -= dt;
+      if (comboTimer <= 0) {
+        comboTimer = 0;
+        combo = 0;
+      }
+    }
+
+    /* --- 屏幕效果衰减 --- */
+    if (shake > 0) shake = Math.max(0, shake - 60 * dt);
+    if (flash > 0) flash = Math.max(0, flash - 2.4 * dt);
+
+    /* --- 刀光轨迹过期 --- */
+    const now = performance.now();
+    while (trail.length && now - trail[0].t > TRAIL_LIFE) trail.shift();
+  }
+
+  /* ================= 绘制 ================= */
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#101c26');
+    g.addColorStop(0.55, '#0b141b');
+    g.addColorStop(1, '#060a0e');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // 轻微木纹/光斑
+    ctx.save();
+    ctx.globalAlpha = 0.05;
+    ctx.fillStyle = '#7dd3fc';
+    ctx.beginPath();
+    ctx.arc(W * 0.5, H * 0.15, Math.min(W, H) * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWholeFruit(f) {
+    const t = f.type;
+
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rot);
+
+    // 主体
+    ctx.beginPath();
+    ctx.arc(0, 0, f.r, 0, Math.PI * 2);
+    ctx.fillStyle = t.outer;
+    ctx.fill();
+
+    // 各水果的纹理
+    if (t.id === 'watermelon') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, f.r, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+      ctx.lineWidth = f.r * 0.16;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * f.r * 0.44, -f.r * 1.1);
+        ctx.quadraticCurveTo(i * f.r * 0.66, 0, i * f.r * 0.44, f.r * 1.1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (t.id === 'kiwi') {
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const d = f.r * 0.62;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * d, Math.sin(a) * d, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (t.id === 'orange' || t.id === 'lemon') {
+      ctx.fillStyle = 'rgba(255,255,255,0.10)';
+      for (let i = 0; i < 20; i++) {
+        const a = rand(0, Math.PI * 2);
+        const d = rand(0, f.r * 0.8);
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * d, Math.sin(a) * d, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (t.id === 'apple') {
+      // 果梗
+      ctx.strokeStyle = '#5b3a1a';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, -f.r * 0.92);
+      ctx.quadraticCurveTo(f.r * 0.08, -f.r * 1.3, f.r * 0.24, -f.r * 1.42);
+      ctx.stroke();
+      // 叶子
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath();
+      ctx.ellipse(f.r * 0.48, -f.r * 1.36, f.r * 0.3, f.r * 0.15, -0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 高光
+    ctx.beginPath();
+    ctx.arc(-f.r * 0.3, -f.r * 0.34, f.r * 0.3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fill();
+
+    // 描边
+    ctx.beginPath();
+    ctx.arc(0, 0, f.r, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawBomb(b) {
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.rot);
+
+    // 球体
+    const g = ctx.createRadialGradient(-b.r * 0.34, -b.r * 0.34, b.r * 0.1, 0, 0, b.r);
+    g.addColorStop(0, '#5b6673');
+    g.addColorStop(0.55, '#2b3440');
+    g.addColorStop(1, '#0b0f14');
+
+    ctx.beginPath();
+    ctx.arc(0, 0, b.r, 0, Math.PI * 2);
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // 引信
+    ctx.strokeStyle = '#a16207';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -b.r * 0.96);
+    ctx.quadraticCurveTo(b.r * 0.55, -b.r * 1.5, b.r * 0.18, -b.r * 1.82);
+    ctx.stroke();
+
+    // 火花
+    const spark = 4 + Math.abs(Math.sin(performance.now() * 0.02)) * 4;
+    const sg = ctx.createRadialGradient(
+      b.r * 0.18, -b.r * 1.82, 0,
+      b.r * 0.18, -b.r * 1.82, spark * 2.2
+    );
+    sg.addColorStop(0, '#fff7ae');
+    sg.addColorStop(0.45, '#fbbf24');
+    sg.addColorStop(1, 'rgba(251,146,60,0)');
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(b.r * 0.18, -b.r * 1.82, spark * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 高光
+    ctx.beginPath();
+    ctx.arc(-b.r * 0.32, -b.r * 0.34, b.r * 0.22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.3)';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawHalf(h) {
+    const t = h.type;
+    const alpha = clamp(h.life / 0.45, 0, 1);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(h.x, h.y);
+    ctx.rotate(h.rot);
+
+    // 外皮
+    ctx.beginPath();
+    ctx.arc(0, 0, h.r, -Math.PI / 2, Math.PI / 2);
+    ctx.closePath();
+    ctx.fillStyle = t.outer;
+    ctx.fill();
+
+    // 果肉
+    ctx.beginPath();
+    ctx.arc(0, 0, h.r * 0.86, -Math.PI / 2, Math.PI / 2);
+    ctx.closePath();
+    ctx.fillStyle = t.inner;
+    ctx.fill();
+
+    // 籽 / 瓣
+    if (t.seeds) {
+      ctx.fillStyle = 'rgba(20,25,30,0.85)';
+      for (let i = 0; i < 4; i++) {
+        const a = -Math.PI / 2 + (i + 1) * (Math.PI / 5);
+        const d = h.r * 0.52;
+        ctx.beginPath();
+        ctx.ellipse(
+          Math.cos(a) * d, Math.sin(a) * d,
+          h.r * 0.05, h.r * 0.075, a, 0, Math.PI * 2
+        );
+        ctx.fill();
+      }
+    } else if (t.segments) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 2;
+      for (let i = 1; i < 4; i++) {
+        const a = -Math.PI / 2 + i * (Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * h.r * 0.84, Math.sin(a) * h.r * 0.84);
+        ctx.stroke();
+      }
+    }
+
+    // 切面高光
+    ctx.strokeStyle = 'rgba(255,255,255,0.38)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -h.r);
+    ctx.lineTo(0, h.r);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawTrail() {
+    const now = performance.now();
+    const pts = trail.filter(p => now - p.t <= TRAIL_LIFE);
+    if (pts.length < 2) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // 光晕层
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1];
+      const p1 = pts[i];
+      const age = clamp((now - p1.t) / TRAIL_LIFE, 0, 1);
+      const k = 1 - age;
+
+      ctx.strokeStyle = `rgba(160, 240, 255, ${0.30 * k})`;
+      ctx.lineWidth = 20 * k;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    }
+
+    // 刀锋层
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1];
+      const p1 = pts[i];
+      const age = clamp((now - p1.t) / TRAIL_LIFE, 0, 1);
+      const k = 1 - age;
+
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.95 * k})`;
+      ctx.lineWidth = 6 * k + 1;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawHeart(x, y, r, filled) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.85);
+    ctx.bezierCurveTo(-r * 1.6, -r * 0.15, -r * 0.75, -r * 1.15, 0, -r * 0.4);
+    ctx.bezierCurveTo(r * 0.75, -r * 1.15, r * 1.6, -r * 0.15, 0, r * 0.85);
+    ctx.closePath();
+
+    if (filled) {
+      ctx.fillStyle = '#ef4444';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.07)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawUI() {
+    // 分数
+    ctx.save();
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+
+    ctx.font = '800 34px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillText(String(score), 26, 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(String(score), 24, 22);
+
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(160,180,200,0.75)';
+    ctx.fillText('最高 ' + best, 26, 66);
+
+    // 生命
+    ctx.textAlign = 'right';
+    for (let i = 0; i < MAX_LIVES; i++) {
+      drawHeart(W - 34 - i * 40, 44, 15, i < lives);
+    }
+
+    // 连击提示
+    if (combo >= 2 && comboTimer > 0) {
+      const k = clamp(comboTimer / COMBO_WINDOW, 0, 1);
+      ctx.globalAlpha = 0.35 + k * 0.65;
+      ctx.textAlign = 'center';
+      ctx.font = '800 22px system-ui, sans-serif';
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText(combo + ' 连击', W / 2, H - 74);
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+
+  function render() {
+    // 背景（不参与震动）
+    drawBackground();
+
+    ctx.save();
+
+    // 屏幕震动
+    if (shake > 0.5) {
+      ctx.translate(rand(-shake, shake), rand(-shake, shake));
+    }
+
+    // 粒子
+    for (const p of particles) {
+      const a = clamp(p.life / p.maxLife, 0, 1);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (0.4 + a * 0.6), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // 完整水果
+    for (const f of fruits) {
+      if (f.isBomb) drawBomb(f);
+      else drawWholeFruit(f);
+    }
+
+    // 半块
+    for (const h of halves) {
+      drawHalf(h);
+    }
+
+    // 刀光
+    drawTrail();
+
+    // 浮动文字
+    for (const t of floats) {
+      const a = clamp(t.life / t.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `800 ${t.size}px system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillText(t.text, t.x + 1.5, t.y + 1.5);
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.text, t.x, t.y);
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // 受伤 / 爆炸闪屏
+    if (flash > 0.01) {
+      ctx.fillStyle = `rgba(255, 60, 60, ${flash * 0.28})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // UI 不震动
+    drawUI();
+  }
+
+  /* ================= 主循环 ================= */
+  function loop(now) {
+    if (state !== 'playing') {
+      rafId = null;
+      return;
+    }
+
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+
+    update(dt);
+    render();
+
+    if (state === 'playing') {
+      rafId = requestAnimationFrame(loop);
+    }
+  }
+
+  /* ================= 输入 ================= */
+  function addTrailPoint(x, y) {
+    const now = performance.now();
+    trail.push({ x, y, t: now });
+
+    if (lastPoint) {
+      sliceAt(lastPoint.x, lastPoint.y, x, y);
+    }
+    lastPoint = { x, y };
+
+    // 限制长度
+    if (trail.length > 120) trail.shift();
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (state !== 'playing') return;
+    e.preventDefault();
+
+    pointerDown = true;
+    lastPoint = null;
+
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+
+    addTrailPoint(e.clientX, e.clientY);
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (state !== 'playing' || !pointerDown) return;
+    e.preventDefault();
+
+    // 用 getCoalescedEvents 提高快速滑动时的采样精度
+    let events = [e];
+    if (typeof e.getCoalescedEvents === 'function') {
+      const ce = e.getCoalescedEvents();
+      if (ce && ce.length) events = ce;
+    }
+
+    for (const ev of events) {
+      addTrailPoint(ev.clientX, ev.clientY);
+    }
+  });
+
+  function endPointer(e) {
+    pointerDown = false;
+    lastPoint = null;
+  }
+
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('pointerleave', () => {
+    // 只在鼠标离开时断开（触摸不会触发）
+    if (pointerDown) {
+      pointerDown = false;
+      lastPoint = null;
+    }
+  });
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  /* ================= 按钮 ================= */
+  startBtn.addEventListener('click', () => {
+    startGame();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      if (state !== 'playing') {
+        e.preventDefault();
+        startGame();
+      }
+    }
+  });
+
+  /* ================= 启动 ================= */
+  // 先渲染一帧待机画面
+  drawBackground();
+  drawUI();
+
+  // 等待开始
+  ovTitle.textContent = '切西瓜';
+  ovText.innerHTML = '按住鼠标（或手指）滑动，划过水果即可切开<br>小心炸弹 · 别让水果掉下去';
+  startBtn.textContent = '开始游戏';
+
+})();
+</script>
+</body>
+</html>

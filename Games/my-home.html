@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的小家 · 建造原型</title>
+<style>
+  *{box-sizing:border-box}
+  body{
+    margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 50% 0%,#33395c,#191b28 70%);
+    font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    color:#e8ecf5;padding:20px;
+  }
+  .wrap{display:flex;gap:16px;align-items:flex-start}
+  canvas{display:block;border-radius:14px;cursor:pointer;box-shadow:0 18px 40px rgba(0,0,0,.5)}
+  .panel{
+    width:210px;background:#262a3d;border-radius:14px;padding:12px;
+    display:flex;flex-direction:column;gap:5px;max-height:396px;overflow-y:auto;
+  }
+  .panel::-webkit-scrollbar{width:6px}
+  .panel::-webkit-scrollbar-thumb{background:#454b6b;border-radius:3px}
+  .title{font-size:15px;font-weight:700;padding:2px 4px 6px;color:#ffd166}
+  h3{margin:6px 0 2px;font-size:11px;letter-spacing:1.5px;color:#8a91ad;font-weight:600}
+  .item{
+    display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:9px;
+    cursor:pointer;font-size:13px;border:2px solid transparent;user-select:none;
+    transition:background .12s;
+  }
+  .item:hover{background:#333854}
+  .item.active{border-color:#ffd166;background:#333854}
+  .ico{width:22px;height:22px;line-height:22px;text-align:center;font-size:16px;border-radius:5px;flex:none}
+  .row{display:flex;gap:6px;margin-top:8px}
+  button{
+    flex:1;background:#3a4060;color:#e8ecf5;border:none;padding:8px 4px;
+    border-radius:9px;cursor:pointer;font-size:12px;font-family:inherit;
+  }
+  button:hover{background:#4a5180}
+  .status{font-size:11px;color:#7ee081;height:14px;text-align:center}
+  .hint{font-size:11px;color:#7c839c;line-height:1.7;margin-top:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="cv"></canvas>
+  <div class="panel" id="panel"></div>
+</div>
+
+<script>
+/* ================= 配置 ================= */
+const TILE = 36, COLS = 16, ROWS = 11;
+const KEY = 'mini-home-v1';
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const panel = document.getElementById('panel');
+
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+cv.width  = COLS * TILE * DPR;
+cv.height = ROWS * TILE * DPR;
+cv.style.width  = COLS * TILE + 'px';
+cv.style.height = ROWS * TILE + 'px';
+ctx.scale(DPR, DPR);
+
+/* ================= 物品表 ================= */
+const ITEMS = [
+  { id:'wood',  name:'木地板', type:'floor', color:'#d2a679' },
+  { id:'tile',  name:'瓷砖',   type:'floor', color:'#dfe6e9' },
+  { id:'grass', name:'草地',   type:'floor', color:'#8ec96a' },
+  { id:'stone', name:'石板',   type:'floor', color:'#9aa3b0' },
+
+  { id:'wall',   name:'墙',     type:'obj', emoji:'🧱' },
+  { id:'door',   name:'门',     type:'obj', emoji:'🚪' },
+  { id:'win',    name:'窗',     type:'obj', emoji:'🪟' },
+  { id:'bed',    name:'床',     type:'obj', emoji:'🛏️' },
+  { id:'sofa',   name:'沙发',   type:'obj', emoji:'🛋️' },
+  { id:'chair',  name:'椅子',   type:'obj', emoji:'🪑' },
+  { id:'desk',   name:'餐桌',   type:'obj', emoji:'🍽️' },
+  { id:'tv',     name:'电视',   type:'obj', emoji:'📺' },
+  { id:'lamp',   name:'落地灯', type:'obj', emoji:'💡' },
+  { id:'plant',  name:'绿植',   type:'obj', emoji:'🪴' },
+  { id:'shelf',  name:'书架',   type:'obj', emoji:'📚' },
+  { id:'fridge', name:'冰箱',   type:'obj', emoji:'🧊' },
+  { id:'bath',   name:'浴缸',   type:'obj', emoji:'🛁' },
+  { id:'toilet', name:'马桶',   type:'obj', emoji:'🚽' },
+  { id:'art',    name:'挂画',   type:'obj', emoji:'🖼️' },
+  { id:'cat',    name:'猫',     type:'obj', emoji:'🐈' },
+];
+const BY_ID = {};
+ITEMS.forEach(it => BY_ID[it.id] = it);
+
+/* ================= 状态 ================= */
+const floorLayer = Array.from({length: ROWS}, () => Array(COLS).fill(null));
+const objLayer   = Array.from({length: ROWS}, () => Array(COLS).fill(null));
+
+let tool = 'wood';          // 当前选中工具，'erase' 表示橡皮擦
+let hover = { x:-1, y:-1 }; // 鼠标悬停的格子
+let painting = false;       // 是否正在拖拽绘制
+
+/* ================= 初始样板间 ================= */
+function initHome(){
+  for (let y = 2; y < 9; y++)
+    for (let x = 3; x < 13; x++)
+      floorLayer[y][x] = 'wood';
+
+  const preset = [
+    [3,2,'bed'], [5,2,'art'], [6,2,'win'], [7,2,'lamp'],
+    [3,4,'desk'], [4,4,'chair'], [6,4,'tv'],
+    [3,7,'sofa'], [5,7,'plant'], [7,7,'cat'],
+    [11,3,'fridge'], [11,5,'bath'], [11,7,'toilet'],
+  ];
+  for (const [x, y, id] of preset) objLayer[y][x] = id;
+}
+
+/* ================= 渲染 ================= */
+const EMOJI_FONT = `"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+
+function draw(){
+  const W = COLS * TILE, H = ROWS * TILE;
+  ctx.clearRect(0, 0, W, H);
+
+  // 背景
+  ctx.fillStyle = '#23263a';
+  ctx.fillRect(0, 0, W, H);
+
+  // 地板 + 网格
+  for (let y = 0; y < ROWS; y++){
+    for (let x = 0; x < COLS; x++){
+      const px = x * TILE, py = y * TILE;
+      const f = floorLayer[y][x];
+      if (f){
+        ctx.fillStyle = BY_ID[f].color;
+        ctx.fillRect(px, py, TILE, TILE);
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,.07)';
+      ctx.strokeRect(px + .5, py + .5, TILE - 1, TILE - 1);
+    }
+  }
+
+  // 家具
+  ctx.font = `${Math.round(TILE * 0.68)}px ${EMOJI_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let y = 0; y < ROWS; y++){
+    for (let x = 0; x < COLS; x++){
+      const o = objLayer[y][x];
+      if (o) ctx.fillText(BY_ID[o].emoji, x * TILE + TILE / 2, y * TILE + TILE / 2 + 1);
+    }
+  }
+
+  // 悬停预览
+  if (tool && hover.x >= 0 && hover.x < COLS && hover.y >= 0 && hover.y < ROWS){
+    const px = hover.x * TILE, py = hover.y * TILE;
+    const isErase = (tool === 'erase');
+
+    if (!isErase && BY_ID[tool]){
+      const it = BY_ID[tool];
+      ctx.globalAlpha = 0.45;
+      if (it.type === 'floor'){
+        ctx.fillStyle = it.color;
+        ctx.fillRect(px, py, TILE, TILE);
+      } else {
+        ctx.fillStyle = '#fff';
+        ctx.fillText(it.emoji, px + TILE / 2, py + TILE / 2 + 1);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.strokeStyle = isErase ? '#ef476f' : '#ffd166';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+    ctx.lineWidth = 1;
+  }
+}
+
+/* ================= 编辑逻辑 ================= */
+function inBounds(x, y){
+  return x >= 0 && y >= 0 && x < COLS && y < ROWS;
+}
+
+function applyAt(x, y){
+  if (!inBounds(x, y)) return;
+  if (tool === 'erase'){ eraseAt(x, y); return; }
+  const it = BY_ID[tool];
+  if (!it) return;
+  if (it.type === 'floor') floorLayer[y][x] = it.id;
+  else                     objLayer[y][x]   = it.id;
+}
+
+function eraseAt(x, y){
+  if (!inBounds(x, y)) return;
+  objLayer[y][x] = null;
+  floorLayer[y][x] = null;
+}
+
+/* ================= 坐标换算 ================= */
+function cellFromEvent(e){
+  const r = cv.getBoundingClientRect();
+  return {
+    x: Math.floor((e.clientX - r.left) / r.width  * COLS),
+    y: Math.floor((e.clientY - r.top ) / r.height * ROWS),
+  };
+}
+
+/* ================= 事件 ================= */
+cv.addEventListener('mousemove', e => {
+  hover = cellFromEvent(e);
+  if (painting) applyAt(hover.x, hover.y);
+  draw();
+});
+
+cv.addEventListener('mouseleave', () => {
+  hover = { x:-1, y:-1 };
+  draw();
+});
+
+cv.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  painting = true;
+  const c = cellFromEvent(e);
+  applyAt(c.x, c.y);
+  draw();
+});
+
+window.addEventListener('mouseup', () => { painting = false; });
+
+cv.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const c = cellFromEvent(e);
+  eraseAt(c.x, c.y);
+  draw();
+});
+
+/* ================= 存档 ================= */
+function save(){
+  try{
+    localStorage.setItem(KEY, JSON.stringify({ f: floorLayer, o: objLayer }));
+    toast('已保存 ✓');
+  }catch(err){
+    toast('保存失败（存储不可用）');
+  }
+}
+
+function load(){
+  try{
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return toast('还没有存档');
+    const d = JSON.parse(raw);
+    if (!Array.isArray(d.f) || !Array.isArray(d.o)) return toast('存档损坏');
+    for (let y = 0; y < ROWS; y++){
+      for (let x = 0; x < COLS; x++){
+        floorLayer[y][x] = (d.f[y] && d.f[y][x]) || null;
+        objLayer[y][x]   = (d.o[y] && d.o[y][x]) || null;
+      }
+    }
+    draw();
+    toast('已读取 ✓');
+  }catch(err){
+    toast('读取失败');
+  }
+}
+
+function clearAll(){
+  for (let y = 0; y < ROWS; y++)
+    for (let x = 0; x < COLS; x++){
+      floorLayer[y][x] = null;
+      objLayer[y][x] = null;
+    }
+  draw();
+  toast('已清空');
+}
+
+/* ================= 侧边面板 ================= */
+let statusEl;
+
+function toast(msg){
+  if (!statusEl) return;
+  statusEl.textContent = msg;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { statusEl.textContent = ''; }, 1600);
+}
+
+function syncActive(){
+  panel.querySelectorAll('.item').forEach(el => {
+    el.classList.toggle('active', el.dataset.id === tool);
+  });
+}
+
+function makeItem(id, label, icoBuilder){
+  const el = document.createElement('div');
+  el.className = 'item';
+  el.dataset.id = id;
+
+  const ico = document.createElement('span');
+  ico.className = 'ico';
+  icoBuilder(ico);
+
+  const nm = document.createElement('span');
+  nm.textContent = label;
+
+  el.append(ico, nm);
+  el.addEventListener('click', () => { tool = id; syncActive(); draw(); });
+  return el;
+}
+
+function buildPanel(){
+  panel.innerHTML = '';
+
+  const title = document.createElement('div');
+  title.className = 'title';
+  title.textContent = '🏠 我的小家';
+  panel.appendChild(title);
+
+  // 地板分组
+  const h1 = document.createElement('h3');
+  h1.textContent = '地板';
+  panel.appendChild(h1);
+
+  ITEMS.filter(i => i.type === 'floor').forEach(it => {
+    panel.appendChild(makeItem(it.id, it.name, ico => {
+      ico.style.background = it.color;
+    }));
+  });
+
+  // 家具分组
+  const h2 = document.createElement('h3');
+  h2.textContent = '家具';
+  panel.appendChild(h2);
+
+  ITEMS.filter(i => i.type === 'obj').forEach(it => {
+    panel.appendChild(makeItem(it.id, it.name, ico => {
+      ico.textContent = it.emoji;
+    }));
+  });
+
+  // 橡皮擦
+  const h3 = document.createElement('h3');
+  h3.textContent = '工具';
+  panel.appendChild(h3);
+
+  panel.appendChild(makeItem('erase', '橡皮擦', ico => {
+    ico.textContent = '🧽';
+  }));
+
+  // 按钮
+  const row = document.createElement('div');
+  row.className = 'row';
+
+  const btnSave = document.createElement('button');
+  btnSave.textContent = '保存';
+  btnSave.onclick = save;
+
+  const btnLoad = document.createElement('button');
+  btnLoad.textContent = '读取';
+  btnLoad.onclick = load;
+
+  const btnClear = document.createElement('button');
+  btnClear.textContent = '清空';
+  btnClear.onclick = clearAll;
+
+  row.append(btnSave, btnLoad, btnClear);
+  panel.appendChild(row);
+
+  // 状态提示
+  statusEl = document.createElement('div');
+  statusEl.className = 'status';
+  panel.appendChild(statusEl);
+
+  // 操作说明
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  hint.innerHTML = '左键放置 / 拖拽连续画<br>右键删除<br>地板和家具在不同图层，可以叠加';
+  panel.appendChild(hint);
+
+  syncActive();
+}
+
+/* ================= 启动 ================= */
+initHome();
+buildPanel();
+draw();
+</script>
+</body>
+</html>

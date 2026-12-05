@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Duel · 多人决斗</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0e14;display:grid;place-items:center;
+    font-family:system-ui,sans-serif;color:#e6e9f0;overflow:hidden}
+  canvas{background:#161b26;border-radius:14px;box-shadow:0 10px 40px #000a;cursor:crosshair}
+  #hint{position:fixed;bottom:12px;font-size:13px;color:#7c8699}
+</style>
+</head>
+<body>
+<canvas id="c" width="900" height="600"></canvas>
+<div id="hint">WASD 移动 · 鼠标瞄准 · 按住左键攻击</div>
+<script>
+const W = 900, H = 600, R = 16;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let myId = null;
+let state = { players: [] };
+const smooth = new Map();   // id -> {x, y} 用于插值渲染
+
+// ---------- 输入 ----------
+const keys = {};
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup',   e => keys[e.key.toLowerCase()] = false);
+
+let mouse = { x: W / 2, y: H / 2 };
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) * (W / r.width);
+  mouse.y = (e.clientY - r.top) * (H / r.height);
+});
+let firing = false;
+canvas.addEventListener('mousedown', () => firing = true);
+addEventListener('mouseup', () => firing = false);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---------- 网络 ----------
+const ws = new WebSocket(`ws://${location.host}`);
+ws.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'welcome') myId = m.id;
+  if (m.type === 'state')   state = m;
+};
+
+let lastSend = 0;
+function sendInput(ts) {
+  if (ws.readyState !== 1 || ts - lastSend < 33) return;   // 30Hz 上行
+  lastSend = ts;
+  const me = state.players.find(p => p.id === myId);
+  const aim = me ? Math.atan2(mouse.y - me.y, mouse.x - me.x) : 0;
+  ws.send(JSON.stringify({
+    type: 'input',
+    u: !!keys['w'], d: !!keys['s'], l: !!keys['a'], r: !!keys['d'],
+    atk: firing ? 1 : 0,
+    a: aim,
+  }));
+}
+
+// ---------- 渲染 ----------
+function draw(ts) {
+  sendInput(ts);
+  ctx.clearRect(0, 0, W, H);
+
+  // 背景网格
+  ctx.strokeStyle = '#1e2533';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y <= H; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  for (const p of state.players) {
+    let s = smooth.get(p.id);
+    if (!s) { s = { x: p.x, y: p.y }; smooth.set(p.id, s); }
+    s.x += (p.x - s.x) * 0.3;
+    s.y += (p.y - s.y) * 0.3;
+
+    const isMe = p.id === myId;
+    ctx.globalAlpha = p.alive ? 1 : 0.25;
+
+    // 攻击扇形（刚出手的 200ms 内可见）
+    if (p.cd > 250) {
+      const prog = (p.cd - 250) / 200;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.arc(s.x, s.y, 78 + R, p.dir - 0.86, p.dir + 0.86);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(255,235,150,${0.35 * prog})`;
+      ctx.fill();
+    }
+
+    // 身体
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, R, 0, Math.PI * 2);
+    ctx.fillStyle = isMe ? '#4fc3f7' : '#ef6f6c';
+    ctx.fill();
+    if (isMe) { ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+
+    // 朝向指示
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y);
+    ctx.lineTo(s.x + Math.cos(p.dir) * (R + 12), s.y + Math.sin(p.dir) * (R + 12));
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+
+    // 血条
+    const bw = 44, bh = 5;
+    ctx.fillStyle = '#0008';
+    ctx.fillRect(s.x - bw / 2, s.y - R - 16, bw, bh);
+    ctx.fillStyle = p.hp > 50 ? '#6ee7a0' : p.hp > 25 ? '#f2c46d' : '#ef6f6c';
+    ctx.fillRect(s.x - bw / 2, s.y - R - 16, bw * (p.hp / 100), bh);
+
+    ctx.globalAlpha = 1;
+  }
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
