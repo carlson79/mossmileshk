@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>踏歌行：武夷山 60 公里札记 — Moss &amp; Miles 苔径</title>
+<style>
+  :root{
+    --sand-deep:#2b2118;
+    --sand:#9a6b2f;
+    --sand-light:#d9b380;
+    --paper:#faf6ee;
+    --ink:#3a2e1e;
+    --grey:#8a8070;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{
+    font-family:'Songti SC','Noto Serif SC','SimSun',serif;
+    background:var(--paper);
+    color:var(--ink);
+    line-height:2;
+  }
+  nav{
+    position:fixed;top:0;left:0;right:0;z-index:10;
+    padding:16px 28px;
+    font-family:'Segoe UI',Helvetica,Arial,sans-serif;
+    font-size:13px;letter-spacing:.1em;
+    background:linear-gradient(to bottom, rgba(20,14,8,.55), transparent);
+  }
+  nav a{color:#f0e6d6;text-decoration:none;}
+  nav a:hover{color:var(--sand-light);}
+  header{
+    position:relative;min-height:80vh;
+    display:flex;align-items:flex-end;overflow:hidden;
+    background:var(--sand-deep);
+  }
+  header .bg{
+    position:absolute;inset:0;
+    background:url('images/wuyi60-hero.jpg') center/cover no-repeat;
+    opacity:.6;
+  }
+  header .veil{
+    position:absolute;inset:0;
+    background:linear-gradient(to top, rgba(25,17,9,.93) 0%, rgba(25,17,9,.25) 55%, rgba(25,17,9,.3) 100%);
+  }
+  header .title{
+    position:relative;max-width:780px;margin:0 auto;
+    padding:0 28px 72px;color:#f7efe0;
+  }
+  header .kicker{
+    font-family:'Segoe UI',Helvetica,Arial,sans-serif;
+    font-size:12px;letter-spacing:.35em;
+    color:var(--sand-light);margin-bottom:18px;
+  }
+  header h1{font-size:clamp(30px,5.5vw,52px);font-weight:bold;line-height:1.35;}
+  header .sub{margin-top:16px;color:#e6d3b3;font-size:16px;}
+  .stats{
+    background:var(--sand-deep);color:#e6d3b3;
+    display:flex;justify-content:center;gap:0;flex-wrap:wrap;
+  }
+  .stats div{
+    padding:26px 44px;text-align:center;
+    border-right:1px solid rgba(230,211,179,.15);
+  }
+  .stats div:last-child{border-right:none;}
+  .stats .num{font-size:28px;color:#fff;font-family:Georgia,serif;}
+  .stats .lbl{font-size:12px;letter-spacing:.2em;margin-top:4px;font-family:'Segoe UI',sans-serif;}
+  main{max-width:780px;margin:0 auto;padding:72px 28px 40px;}
+  p{margin-bottom:1.5em;font-size:17.5px;}
+  p:first-of-type::first-letter{
+    font-size:3.2em;float:left;line-height:.85;
+    padding:6px 12px 0 0;color:var(--sand);
+  }
+  h2.act{
+    font-size:21px;font-weight:bold;color:var(--sand);
+    margin:56px 0 24px;letter-spacing:.1em;
+    display:flex;align-items:center;gap:16px;
+  }
+  h2.act .no{
+    font-family:Georgia,serif;font-style:italic;font-weight:normal;
+    color:var(--sand-light);font-size:17px;letter-spacing:.05em;
+  }
+  h2.act::after{content:"";flex:1;height:1px;background:#e0d5c0;}
+  .pull{
+    border-left:3px solid var(--sand-light);
+    padding:6px 0 6px 24px;margin:44px 0;
+    font-size:22px;color:var(--sand);line-height:1.8;font-weight:bold;
+  }
+  figure{margin:48px 0;}
+  figure img{
+    width:100%;display:block;border-radius:6px;
+    box-shadow:0 12px 40px rgba(43,33,24,.2);
+  }
+  figure.tall{max-width:420px;margin-left:auto;margin-right:auto;}
+  figcaption{
+    margin-top:14px;
+    font-family:'Segoe UI',Helvetica,Arial,sans-serif;
+    font-size:13px;color:var(--grey);text-align:center;
+  }
+  figcaption b{color:var(--sand);}
+  .fin{
+    margin-top:56px;text-align:center;
+    font-size:20px;color:var(--sand);letter-spacing:.3em;font-weight:bold;
+  }
+  footer{max-width:780px;margin:0 auto;padding:24px 28px 80px;}
+  .sig{
+    border-top:1px solid #e0d5c0;padding-top:28px;
+    color:var(--grey);font-size:14px;
+  }
+  .sig a{color:var(--sand);text-decoration:none;}
+</style>
+</head>
+<body>
+
+<nav><a href="index.html">← Moss &amp; Miles 苔径</a></nav>
+
+<header>
+  <div class="bg"></div>
+  <div class="veil"></div>
+  <div class="title">
+    <div class="kicker">大 武 夷 超 级 山 径 赛 · 60KM 高 山 流 水 组</div>
+    <h1>踏歌行：武夷山 60 公里札记</h1>
+    <div class="sub">第十一届大武夷超级山径赛 · 2026年11月28日 · 福建武夷山</div>
+  </div>
+</header>
+
+<div class="stats">
+  <div><div class="num">63.13<small> km</small></div><div class="lbl">全程距离</div></div>
+  <div><div class="num">2777<small> m</small></div><div class="lbl">累计爬升</div></div>
+  <div><div class="num">11:42:42</div><div class="lbl">净成绩</div></div>
+  <div><div class="num">G62131</div><div class="lbl">参赛号</div></div>
+</div>
+
+<main>
+
+  <p>六点三十分，第二枪。</p>
+
+  <p>十一月底的武夷广场，天亮得很克制。头灯的光柱在冷空气里晃，几百号人挤在拱门后面跺脚。组委会给今年赛事起的名字叫「踏歌行·云游诗人」——起得好，好到让人在发枪前就有点走神：等会儿要跑的那 63 公里，朱熹走过，徐霞客走过，采茶人走了几百年。而我们这群戴着头灯的现代人，要用十二个钟头，把这座山的人文地层整个踩一遍。</p>
+
+  <p>枪响。走神结束。</p>
+
+  <figure class="tall">
+    <img src="images/wuyi60-route.jpg" alt="第十一届大武夷超级山径赛 60km 高山流水组路线图">
+    <figcaption><b>01 ·</b> 60km「高山流水」组路线图：63.13 公里，累计爬升 2777 米，七个 CP 点串起三才峰、水帘洞与天心永乐禅寺。</figcaption>
+  </figure>
+
+  <h2 class="act"><span class="no">Act I</span>快</h2>
+
+  <p>前五公里配速五分半，心率一百五。</p>
+
+  <p>现在回头看，这是全场最不理智的五公里，也是最诚实的五公里。发枪的兴奋、城区的平路、身边人的脚步声，合谋把「压住」两个字冲得干干净净。第二公里冲到 5 分 23 秒的时候，脑子里其实有个声音在喊：这是 63 公里的比赛。但腿不听。</p>
+
+  <p>腿从来不太听。它只听坡的。</p>
+
+  <p>六公里开始进山，路面从柏油变成土径再变成石阶，配速表上的数字像被一只手按住，从五分多按到十分。人群在山径上自然拉开，头灯渐渐熄灭——天亮了，武夷山开始露出它的颜色：丹霞的赭红，茶园的深绿，晨雾的灰白。</p>
+
+  <h2 class="act"><span class="no">Act II</span>茶</h2>
+
+  <p>CP1 三才峰，CP2 三茶体验馆。二十公里在茶香里过去——虽然不是采茶季，冬芽未萌，整座山的茶树正处在一年里最安静的时段，但只要你跑在正岩产区，茶就是地形本身：凡适合种茶的沟壑山坡，皆被开垦成茶园，一层一层，顺着丹霞崖壁的褶皱铺上去。</p>
+
+  <p>过一个垭口时，官方摄影师蹲在茶树丛后面。后来看到那张照片：深褐色的巨型丹崖斜压下来，崖脚一条细径，径边是修剪整齐的茶行，我挂着手杖从中间走过——崖是亿万年的，茶是几百年的，人是十一个小时的。</p>
+
+  <p>跑在这样的山场里，很难不想起赛前扒过的那段品种史：此刻脚下的肉桂，清代《崇安县新志》里叫「玉桂」，建国初全山只剩零星几株，六十年代茶科所压条移植百余株，八十年代才推广开来，1985 年审定为省级良种——如今它和水仙占了武夷山茶园的近七成。一个品种的 0 到 1，原来就铺在这条赛道的两侧。跑过即读过。</p>
+
+  <h2 class="act"><span class="no">Act III</span>坡</h2>
+
+  <p>CP3 石源垄到 CP4 下坜坑，官方数据写得客气：9.3 公里，分段爬升 607 米。翻译过来：全程最硬的一堵墙。</p>
+
+  <p>这段路没有任何技巧可言，只有节奏。手撑在大腿上，一步一步把身体推上去——赛前学来的「推膝式」在这里全部兑现。配速十三分、十五分、十八分，心率反而压回一百三上下。坡最深处，大腿忽然一紧，那种熟悉的、抽筋来临前的抽搐感。没有犹豫，液体盐丸下去，放慢，等它过去。几分钟后警报解除，继续磨。</p>
+
+  <p>磨到 817 米附近，山脊忽然开朗。回看来路，九曲溪在远处的峰丛之间闪了一下，快得像错觉。忽然理解了徐霞客登天游峰时写的那句：「其不临溪而能尽九溪之胜，此峰固应第一也。」——四百年前的行者爬的是同一副筋骨。</p>
+
+  <p>下坡。脚尖找台阶，重心压低，碎步。赛前反复预演的技术要点，在真实疲劳面前打了七折，但好歹没有摔。</p>
+
+  <h2 class="act"><span class="no">Act IV</span>崖</h2>
+
+  <p>后半程是这条赛道真正的私心：CP5 太庙，CP6 水帘洞，CP7 天心永乐禅寺——一串名字就是一部微缩的武夷人文史。</p>
+
+  <p>太庙一带，莲花峰—遇林亭方向，宋代的窑址在山里埋着，烧建盏的；崖壁上，古越人的白岩船棺悬了三千八百年。跑过时当然什么都看不见，密林和暮色遮蔽一切，但知道它们在那里，脚步就不太一样。</p>
+
+  <div class="pull">跑步有时是这样：风景看不见，知识替你看见。</div>
+
+  <p>下午四点半前后到水帘洞，天光尚好。武夷山最大的岩洞，危崖千仞，上突下嵌，冬天的水势小了，泉线从崖顶散成雾。洞壁上的摩崖石刻来不及细辨，但「活源」两个字的位置我记得——朱熹的老师刘子翚、朱熹本人，都曾在这座崖下走过。万历四十四年二月，徐霞客从换骨岩越岭而来，在此写下「千条万缕，悬空倾泻，亦大观也」。410 年后，一个跑了 53 公里的人站在同一座崖下补给，灌了两口水，抬头看了十秒，继续跑。</p>
+
+  <p>这是比赛给得了的、旅行给不了的东西。</p>
+
+  <p>擦黑时分到天心永乐禅寺，CP7，57.36 公里。唐代古刹，大红袍的祖庭——明永乐年间皇帝敕封的那棵茶树，就在不远的九龙窠。寺里隐约有晚课的声响，山门上灯已经亮了。乌龙茶从这里出发，改变了世界三分之一人口的杯中物；而我只想改变一下自己的配速。</p>
+
+  <h2 class="act"><span class="no">Act V</span>灯</h2>
+
+  <p>最后 5.77 公里，下降 267 米，理论上是最轻松的收尾。</p>
+
+  <p>理论是错的。股四头肌经过五十几公里下坡的离心折磨，已经是一块拒绝工作的肌肉。台阶一级一级往下挪，十二分、十六分的配速，腿在抖，灯在晃，心里只剩一个念头：平路。给我平路。</p>
+
+  <p>平路真的来了。出山口，进城区，柏油路面在头灯下泛着安稳的光。然后一件荒唐的事发生了：配速表从十六分跳回七分、六分，心率重新冲上 151，最后 1 公里 6 分 02 秒——油箱里居然还有油，只是下坡的减震器先报了废。</p>
+
+  <p>夜色里的武夷广场灯火通明。拱门，计时毯，欢呼。停表。<b>净成绩 11:42:42。</b> 距离 17 小时关门，富余五个小时；距离赛前的自己，富余一座山。</p>
+
+  <h2 class="act"><span class="no">尾声</span>新的天花板</h2>
+
+  <p>赛后和几个跑友啤酒烧烤。朋友讲述他的下坡绝技：两级台阶一步直下，靠惯性「流」下去。我试想的画面很美，但看看自己赛后的疼痛清单——小腿最疼，大腿次之，臀部最轻——分明是一份「动力链倒置」的诊断书：爬坡的活儿本该臀部主导，我却让小腿加了十二个小时的班。弯腰收拾装备时腰背一阵抽搐，几乎直不起来。身体用疼痛写的赛后总结，比任何教练都直接。</p>
+
+  <p>第二天返程，火车靠窗的座位被人「占」了。交涉两句，聊起来——对方是同场比赛的选手，60 公里，8 小时完赛，精英。更离谱的是她的另一重身份：登山者。2023 年珠峰，她走到 8400 米，氧气不够，理性放弃；2024 年再去，登顶。</p>
+
+  <p>「登山圈有句话，」她说，「登顶是可选的，回家是必须的。」</p>
+
+  <p>火车穿过一个又一个隧道。我想着这句话，想着 8400 米处的转身，想着自己 817 米山脊上那一眼九曲溪。垂直方向的爬升是另一种乐趣：风景随海拔无尽展开，代价也随海拔无尽上升——而真正的功力，也许不在于走多高，在于知道在哪一步转身。</p>
+
+  <p>一场 63 公里的比赛，赛前以为是去跑山的，跑完发现是去读山的；以为是去够一个成绩，回来时发现看见了一块新的天花板。</p>
+
+  <p>下一场，宁海，或者柴古唐斯。再往下，谁知道呢。</p>
+
+  <div class="fin">先把臀练好。</div>
+
+</main>
+
+<footer>
+  <div class="sig">2026年12月2日，记于归来灯下 · <a href="index.html">Back to Moss &amp; Miles →</a></div>
+</footer>
+
+</body>
+</html>
