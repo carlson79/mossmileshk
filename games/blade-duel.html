@@ -1,0 +1,1029 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>刀锋对决 · Blade Duel</title>
+<style>
+  html, body { margin:0; height:100%; background:#05060a; overflow:hidden; }
+  body { display:flex; align-items:center; justify-content:center;
+         font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  canvas { width:100vw; height:100vh; object-fit:contain; display:block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+"use strict";
+
+/* ============================== 基础设置 ============================== */
+const W = 1000, H = 560;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+canvas.width = W * DPR;
+canvas.height = H * DPR;
+ctx.scale(DPR, DPR);
+
+const CFG = {
+  GROUND: 430,
+  BOUND_L: 120,
+  BOUND_R: 880,
+  MIN_DIST: 64,
+  MOVE_SPEED: 215,
+  BLOCK_SPEED: 72,
+  STAM_REGEN: 27,
+  STAM_DELAY: 0.4,
+  PARRY_WINDOW: 0.17,
+  DODGE_TIME: 0.34,
+  DODGE_COST: 20,
+  DODGE_CD: 0.55,
+  DODGE_SPEED: 520,
+};
+
+const ATK = {
+  slash:  { windup:0.26, active:0.09, recover:0.36, range:84,  dmg:18, cost:18, lunge:46,  label:'劈砍' },
+  thrust: { windup:0.17, active:0.07, recover:0.28, range:114, dmg:11, cost:12, lunge:110, label:'突刺' },
+};
+
+const lerp = (a,b,t) => a + (b-a)*t;
+const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
+const easeOutCubic = t => 1 - Math.pow(1-t, 3);
+const easeInOut = t => t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t+2, 2)/2;
+const rand = (a,b) => a + Math.random()*(b-a);
+
+/* ============================== 音效 ============================== */
+let actx = null;
+function ensureAudio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} }
+}
+function beep(freq, dur, type, vol, slideTo) {
+  if (!actx) return;
+  const t0 = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t0); o.stop(t0 + dur + 0.03);
+}
+const sfx = {
+  whoosh: () => beep(880, 0.14, 'sawtooth', 0.04, 240),
+  hit:    () => { beep(150, 0.18, 'square', 0.11, 55); beep(90, 0.22, 'sine', 0.09, 40); },
+  block:  () => beep(430, 0.09, 'triangle', 0.09, 300),
+  parry:  () => { beep(1500, 0.28, 'triangle', 0.11, 800); beep(2300, 0.16, 'sine', 0.06, 1500); },
+  ko:     () => beep(280, 0.7, 'sawtooth', 0.11, 55),
+  ui:     () => beep(660, 0.07, 'sine', 0.06, 880),
+};
+
+/* ============================== 输入 ============================== */
+const keys = {};
+const pressed = {};
+window.addEventListener('keydown', e => {
+  if (!keys[e.code]) pressed[e.code] = true;
+  keys[e.code] = true;
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space'].includes(e.code)) e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+const NO_INPUT = { left:false, right:false, slash:false, thrust:false, block:false, dodge:false };
+
+/* ============================== 特效 ============================== */
+const particles = [];
+let shakeAmt = 0;
+
+function addSparks(x, y, color, count, speed) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * rand(0.35, 1.1);
+    particles.push({
+      x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s - 50,
+      life: rand(0.28, 0.65), maxLife: 0.65, color, size: rand(1.5, 3.5)
+    });
+  }
+}
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vy += 950 * dt;
+    p.vx *= 0.95;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+function drawParticles() {
+  for (const p of particles) {
+    const a = Math.max(0, p.life / p.maxLife);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * a, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ============================== 战斗者 ============================== */
+class Fighter {
+  constructor(opts) {
+    this.x = opts.x;
+    this.facing = opts.facing;
+    this.color = opts.color;
+    this.name = opts.name;
+    this.isPlayer = !!opts.isPlayer;
+    this.walkPhase = 0;
+    this.breath = Math.random() * 6;
+    this.reset(opts.x, opts.facing);
+  }
+  reset(x, facing) {
+    this.x = x;
+    this.facing = facing;
+    this.hp = 100; this.maxHp = 100;
+    this.stam = 100; this.maxStam = 100;
+    this.state = 'free';
+    this.t = 0;
+    this.attack = null;
+    this.blockT = 0;
+    this.stamDelay = 0;
+    this.dodgeCd = 0;
+    this.invuln = false;
+    this.flash = 0;
+    this.stunDur = 0;
+    this.moving = false;
+  }
+
+  startAttack(type) {
+    const cfg = ATK[type];
+    this.state = 'attack';
+    this.t = 0;
+    this.attack = { type, total: 0, hasHit: false, played: false };
+    this.stam = Math.max(0, this.stam - cfg.cost);
+    this.stamDelay = CFG.STAM_DELAY;
+    this.moving = false;
+  }
+
+  update(dt, input, foe) {
+    this.t += dt;
+    this.breath += dt * 2.2;
+    this.walkPhase += dt * (this.moving ? 10 : 2.2);
+    if (this.dodgeCd > 0) this.dodgeCd -= dt;
+    if (this.flash > 0) this.flash -= dt * 3.2;
+
+    // 死亡检测
+    if (this.hp <= 0 && this.state !== 'dead') {
+      this.state = 'dead'; this.t = 0; this.attack = null; this.invuln = false;
+    }
+
+    // 朝向
+    if (this.state !== 'stagger' && this.state !== 'hitstun' && this.state !== 'dead') {
+      this.facing = foe.x >= this.x ? 1 : -1;
+    }
+
+    this.moving = false;
+
+    switch (this.state) {
+      case 'free': {
+        if (input.slash && this.stam >= ATK.slash.cost) { this.startAttack('slash'); break; }
+        if (input.thrust && this.stam >= ATK.thrust.cost) { this.startAttack('thrust'); break; }
+        if (input.dodge && this.dodgeCd <= 0 && this.stam >= CFG.DODGE_COST) {
+          this.state = 'dodge'; this.t = 0; this.invuln = false;
+          this.stam -= CFG.DODGE_COST;
+          this.stamDelay = CFG.STAM_DELAY;
+          this.dodgeCd = CFG.DODGE_CD;
+          sfx.whoosh();
+          break;
+        }
+        if (input.block) { this.state = 'block'; this.t = 0; this.blockT = 0; break; }
+
+        let mv = 0;
+        if (input.left) mv -= 1;
+        if (input.right) mv += 1;
+        if (mv !== 0) {
+          this.x += mv * CFG.MOVE_SPEED * dt;
+          this.moving = true;
+        }
+        break;
+      }
+      case 'block': {
+        this.blockT += dt;
+        if (!input.block) { this.state = 'free'; this.t = 0; break; }
+        let mv = 0;
+        if (input.left) mv -= 1;
+        if (input.right) mv += 1;
+        if (mv !== 0) { this.x += mv * CFG.BLOCK_SPEED * dt; this.moving = true; }
+        this.stamDelay = CFG.STAM_DELAY;
+        break;
+      }
+      case 'attack': {
+        this.updateAttack(dt, foe);
+        break;
+      }
+      case 'dodge': {
+        const k = this.t / CFG.DODGE_TIME;
+        const spd = CFG.DODGE_SPEED * (1 - k * k);
+        this.x -= this.facing * spd * dt;
+        this.invuln = this.t > 0.03 && this.t < 0.22;
+        if (this.t >= CFG.DODGE_TIME) {
+          this.state = 'free'; this.t = 0; this.invuln = false;
+        }
+        break;
+      }
+      case 'hitstun':
+      case 'stagger': {
+        if (this.t >= this.stunDur) { this.state = 'free'; this.t = 0; }
+        break;
+      }
+      case 'dead': break;
+    }
+
+    // 耐力回复
+    if (this.state !== 'block' && this.state !== 'attack' && this.state !== 'dead') {
+      if (this.stamDelay > 0) this.stamDelay -= dt;
+      else this.stam = Math.min(this.maxStam, this.stam + CFG.STAM_REGEN * dt);
+    }
+
+    this.x = clamp(this.x, CFG.BOUND_L, CFG.BOUND_R);
+  }
+
+  updateAttack(dt, foe) {
+    const a = this.attack;
+    if (!a) { this.state = 'free'; return; }
+    const cfg = ATK[a.type];
+    a.total += dt;
+
+    const w = cfg.windup, ac = cfg.active, r = cfg.recover;
+    const end = w + ac + r;
+
+    // 前冲
+    if (a.total > w * 0.45 && a.total < w + ac) {
+      const spd = cfg.lunge / (w * 0.55 + ac);
+      this.x += this.facing * spd * dt;
+      this.moving = true;
+    }
+
+    // 挥刀音效
+    if (!a.played && a.total >= w) { a.played = true; sfx.whoosh(); }
+
+    // 命中判定
+    if (a.total >= w && a.total < w + ac && !a.hasHit) {
+      const dx = foe.x - this.x;
+      if (dx * this.facing > 0 && Math.abs(dx) <= cfg.range) {
+        a.hasHit = true;
+        resolveHit(this, foe, cfg, a.type);
+      }
+    }
+
+    if (a.total >= end) {
+      this.state = 'free';
+      this.t = 0;
+      this.attack = null;
+    }
+  }
+}
+
+/* ============================== 命中处理 ============================== */
+function resolveHit(attacker, target, cfg) {
+  if (target.state === 'dead') return;
+
+  const px = (attacker.x + target.x) / 2;
+  const py = CFG.GROUND - 76;
+
+  // 闪避成功
+  if (target.invuln) {
+    addSparks(target.x, CFG.GROUND - 60, '#8fe8ff', 7, 140);
+    return;
+  }
+
+  const knockDir = attacker.facing;
+
+  // 格挡
+  if (target.state === 'block') {
+    if (target.blockT <= CFG.PARRY_WINDOW) {
+      // ===== 弹反 =====
+      attacker.state = 'stagger';
+      attacker.t = 0;
+      attacker.stunDur = 0.9;
+      attacker.attack = null;
+      target.stam = Math.min(target.maxStam, target.stam + 20);
+      shakeAmt = Math.max(shakeAmt, 13);
+      addSparks(px, py, '#bdf4ff', 26, 340);
+      sfx.parry();
+      return;
+    }
+    // ===== 普通格挡 =====
+    const cost = cfg.dmg * 1.8;
+    target.stam -= cost;
+    target.stamDelay = CFG.STAM_DELAY + 0.2;
+    target.x += knockDir * 10;
+
+    if (target.stam <= 0) {
+      // 破防
+      target.stam = 0;
+      target.hp -= cfg.dmg * 0.7;
+      target.state = 'stagger';
+      target.t = 0;
+      target.stunDur = 0.85;
+      target.attack = null;
+      target.flash = 1;
+      shakeAmt = Math.max(shakeAmt, 10);
+      addSparks(px, py, '#ffcf6b', 20, 280);
+      sfx.hit();
+    } else {
+      target.hp -= cfg.dmg * 0.1;
+      shakeAmt = Math.max(shakeAmt, 4);
+      addSparks(px, py, '#cfe9ff', 9, 190);
+      sfx.block();
+    }
+    return;
+  }
+
+  // ===== 正常命中 =====
+  target.hp -= cfg.dmg;
+  target.state = 'hitstun';
+  target.t = 0;
+  target.stunDur = 0.3;
+  target.attack = null;
+  target.flash = 1;
+  target.x += knockDir * 18;
+  shakeAmt = Math.max(shakeAmt, 9);
+  addSparks(px, py, '#ff8a7a', 17, 270);
+  sfx.hit();
+}
+
+/* ============================== AI ============================== */
+const DIFF = [
+  { name:'简单', reaction:0.44, blockChance:0.32, aggression:0.38 },
+  { name:'普通', reaction:0.31, blockChance:0.58, aggression:0.58 },
+  { name:'困难', reaction:0.21, blockChance:0.80, aggression:0.75 },
+];
+
+class AIController {
+  constructor(level) {
+    this.setLevel(level);
+    this.reset();
+  }
+  setLevel(level) {
+    const d = DIFF[level];
+    this.reaction = d.reaction;
+    this.blockChance = d.blockChance;
+    this.aggression = d.aggression;
+  }
+  reset() {
+    this.defAction = null;
+    this.defTimer = 0;
+    this.defTriggered = false;
+    this.thinkTimer = 0;
+    this.intent = 'approach';
+    this.atkCd = 0;
+  }
+  update(dt, self, foe) {
+    const input = { left:false, right:false, slash:false, thrust:false, block:false, dodge:false };
+    if (self.state === 'dead' || foe.state === 'dead') return input;
+
+    if (this.atkCd > 0) this.atkCd -= dt;
+
+    const dx = foe.x - self.x;
+    const dist = Math.abs(dx);
+    const dir = Math.sign(dx) || 1;
+
+    // ---- 防御反应(看到对手起手) ----
+    if (foe.state === 'attack' && foe.attack && !this.defAction) {
+      const cfg = ATK[foe.attack.type];
+      const remain = (cfg.windup + cfg.active) - foe.attack.total;
+      if (remain <= this.reaction && remain > 0) {
+        this.defAction = Math.random() < this.blockChance ? 'block' : 'dodge';
+        this.defTimer = 0.45;
+        this.defTriggered = false;
+      }
+    }
+
+    if (this.defAction) {
+      this.defTimer -= dt;
+      if (this.defAction === 'block') {
+        input.block = true;
+      } else if (!this.defTriggered && self.dodgeCd <= 0 && self.stam >= CFG.DODGE_COST) {
+        input.dodge = true;
+        this.defTriggered = true;
+      }
+      if (this.defTimer <= 0) this.defAction = null;
+      return input;
+    }
+
+    // ---- 主动行为 ----
+    if (self.state === 'free') {
+      this.thinkTimer -= dt;
+      if (this.thinkTimer <= 0) {
+        this.thinkTimer = rand(0.16, 0.3);
+        this.decide(dist, self);
+      }
+      this.execute(input, dist, dir, self);
+    }
+    return input;
+  }
+  decide(dist, self) {
+    const r = Math.random();
+    if (self.stam < 24) { this.intent = 'retreat'; return; }
+
+    if (dist > 175) this.intent = 'approach';
+    else if (dist > 120) this.intent = r < 0.7 ? 'approach' : 'wait';
+    else if (dist > 88) {
+      if (r < this.aggression * 0.75) this.intent = 'thrust';
+      else if (r < 0.85) this.intent = 'approach';
+      else this.intent = 'retreat';
+    } else {
+      if (r < this.aggression) this.intent = Math.random() < 0.62 ? 'slash' : 'thrust';
+      else if (r < this.aggression + 0.2) this.intent = 'retreat';
+      else this.intent = 'wait';
+    }
+  }
+  execute(input, dist, dir, self) {
+    const forward = dir > 0 ? 'right' : 'left';
+    const back = dir > 0 ? 'left' : 'right';
+
+    switch (this.intent) {
+      case 'approach':
+        if (dist > 76) input[forward] = true;
+        break;
+      case 'retreat':
+        input[back] = true;
+        if (dist < 72 && self.dodgeCd <= 0 && self.stam >= CFG.DODGE_COST && Math.random() < 0.15) {
+          input.dodge = true;
+        }
+        break;
+      case 'slash':
+        if (dist < 92 && this.atkCd <= 0) {
+          input.slash = true;
+          this.intent = 'wait';
+          this.thinkTimer = 0.35;
+          this.atkCd = 0.45;
+        } else if (dist > 92) input[forward] = true;
+        break;
+      case 'thrust':
+        if (dist < 124 && dist > 60 && this.atkCd <= 0) {
+          input.thrust = true;
+          this.intent = 'wait';
+          this.thinkTimer = 0.35;
+          this.atkCd = 0.45;
+        } else if (dist > 124) input[forward] = true;
+        else if (dist <= 60) input[back] = true;
+        break;
+      case 'wait':
+      default:
+        if (dist < 66) input[back] = true;
+        break;
+    }
+  }
+}
+
+/* ============================== 姿态计算 ============================== */
+function getPose(f) {
+  const p = {
+    lean: 0, crouch: 0,
+    armAngle: 1.05, bladeAngle: 1.15, bladeLen: 58,
+    offArm: 0.62, legSwing: 0, fall: 0, glow: 0,
+  };
+
+  p.legSwing = Math.sin(f.walkPhase) * (f.moving ? 12 : 1.5);
+  p.crouch = Math.sin(f.breath) * 1.2;
+
+  const st = f.state;
+
+  if (st === 'free') {
+    p.offArm = 0.62 + Math.sin(f.breath) * 0.05;
+  }
+
+  if (st === 'block') {
+    p.armAngle = 0.32;
+    p.bladeAngle = -0.42;
+    p.crouch = 6;
+    p.lean = -3;
+    p.offArm = 0.9;
+  }
+
+  if (st === 'dodge') {
+    const k = f.t / CFG.DODGE_TIME;
+    p.lean = -10 - 12 * Math.sin(k * Math.PI);
+    p.crouch = 9;
+    p.armAngle = 1.35; p.bladeAngle = 1.55;
+  }
+
+  if (st === 'hitstun') {
+    const k = Math.min(1, f.t / 0.12);
+    p.lean = -7 * k;
+    p.armAngle = 1.45; p.bladeAngle = 1.65;
+  }
+
+  if (st === 'stagger') {
+    p.lean = -5 + Math.sin(f.t * 24) * 5;
+    p.armAngle = 1.5; p.bladeAngle = 1.7;
+  }
+
+  if (st === 'attack' && f.attack) {
+    const a = f.attack;
+    const cfg = ATK[a.type];
+    const w = cfg.windup, ac = cfg.active, r = cfg.recover;
+    const T = a.total;
+
+    if (a.type === 'slash') {
+      if (T < w) {
+        const e = easeOutCubic(T / w);
+        p.armAngle = lerp(1.05, -1.95, e);
+        p.bladeAngle = lerp(1.15, -2.35, e);
+        p.lean = lerp(0, -6, e);
+      } else if (T < w + ac) {
+        const e = easeOutCubic((T - w) / ac);
+        p.armAngle = lerp(-1.95, 0.95, e);
+        p.bladeAngle = lerp(-2.35, 1.35, e);
+        p.lean = lerp(-6, 11, e);
+        p.glow = 1;
+      } else {
+        const e = easeInOut((T - w - ac) / r);
+        p.armAngle = lerp(0.95, 1.05, e);
+        p.bladeAngle = lerp(1.35, 1.15, e);
+        p.lean = lerp(11, 0, e);
+      }
+    } else {
+      if (T < w) {
+        const e = easeOutCubic(T / w);
+        p.armAngle = lerp(1.05, 1.5, e);
+        p.bladeAngle = lerp(1.15, 0.18, e);
+        p.lean = lerp(0, -6, e);
+      } else if (T < w + ac) {
+        const e = easeOutCubic((T - w) / ac);
+        p.armAngle = lerp(1.5, 0.02, e);
+        p.bladeAngle = lerp(0.18, 0.0, e);
+        p.lean = lerp(-6, 15, e);
+        p.glow = 1;
+      } else {
+        const e = easeInOut((T - w - ac) / r);
+        p.armAngle = lerp(0.02, 1.05, e);
+        p.bladeAngle = lerp(0.0, 1.15, e);
+        p.lean = lerp(15, 0, e);
+      }
+    }
+  }
+
+  if (st === 'dead') {
+    const e = easeOutCubic(Math.min(1, f.t / 0.75));
+    p.fall = -e * 1.45;
+    p.armAngle = 1.6; p.bladeAngle = 1.85;
+    p.crouch = 0;
+  }
+
+  return p;
+}
+
+/* ============================== 绘制：角色 ============================== */
+function drawFighter(f) {
+  const pose = getPose(f);
+
+  ctx.save();
+  ctx.translate(f.x, CFG.GROUND);
+
+  // 影子
+  ctx.save();
+  ctx.globalAlpha = 0.38;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(0, 2, 32, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.scale(f.facing, 1);
+  if (pose.fall) ctx.rotate(pose.fall);
+
+  const col = f.flash > 0 ? '#ffffff' : f.color;
+  const hipX = 0, hipY = -52 + pose.crouch;
+  const shX = pose.lean, shY = -92 + pose.crouch;
+  const headX = pose.lean * 1.1 + 2, headY = -106 + pose.crouch;
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = col;
+  ctx.fillStyle = col;
+
+  // 后腿
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(hipX - 4, hipY);
+  ctx.lineTo(hipX - 8 - pose.legSwing * 0.55, hipY + 26);
+  ctx.lineTo(hipX - 13 - pose.legSwing, 0);
+  ctx.stroke();
+
+  // 前腿
+  ctx.beginPath();
+  ctx.moveTo(hipX + 4, hipY);
+  ctx.lineTo(hipX + 7 + pose.legSwing * 0.55, hipY + 26);
+  ctx.lineTo(hipX + 11 + pose.legSwing, 0);
+  ctx.stroke();
+
+  // 躯干
+  ctx.lineWidth = 12;
+  ctx.beginPath();
+  ctx.moveTo(hipX, hipY);
+  ctx.lineTo(shX, shY);
+  ctx.stroke();
+
+  // 空手
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(shX, shY);
+  ctx.lineTo(shX + Math.cos(pose.offArm) * 26, shY + Math.sin(pose.offArm) * 26);
+  ctx.stroke();
+
+  // 头
+  ctx.beginPath();
+  ctx.arc(headX, headY, 11, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 持刀臂
+  const armLen = 30;
+  const hx = shX + Math.cos(pose.armAngle) * armLen;
+  const hy = shY + Math.sin(pose.armAngle) * armLen;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(shX, shY);
+  ctx.lineTo(hx, hy);
+  ctx.stroke();
+
+  // 刀
+  const tx = hx + Math.cos(pose.bladeAngle) * pose.bladeLen;
+  const ty = hy + Math.sin(pose.bladeAngle) * pose.bladeLen;
+
+  if (pose.glow > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = '#9fe8ff';
+    ctx.lineWidth = 16;
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.shadowColor = '#bfe9ff';
+  ctx.shadowBlur = pose.glow > 0 ? 26 : 10;
+  ctx.strokeStyle = '#eaf6ff';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.restore();
+
+  // 护手
+  const perp = pose.bladeAngle + Math.PI / 2;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(hx + Math.cos(perp) * 7, hy + Math.sin(perp) * 7);
+  ctx.lineTo(hx - Math.cos(perp) * 7, hy - Math.sin(perp) * 7);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/* ============================== 绘制：背景 ============================== */
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, CFG.GROUND);
+  g.addColorStop(0, '#080b14');
+  g.addColorStop(0.55, '#161c30');
+  g.addColorStop(1, '#2b2338');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, CFG.GROUND);
+
+  // 月亮
+  ctx.save();
+  ctx.shadowColor = '#9fd8ff';
+  ctx.shadowBlur = 70;
+  ctx.fillStyle = '#e2edff';
+  ctx.beginPath();
+  ctx.arc(788, 118, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 云雾
+  ctx.save();
+  ctx.globalAlpha = 0.06;
+  ctx.fillStyle = '#9fc8ff';
+  for (let i = 0; i < 5; i++) {
+    ctx.beginPath();
+    ctx.ellipse(140 + i * 200, 190 + Math.sin(i * 2) * 30, 130, 26, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 远山
+  ctx.fillStyle = '#131a2b';
+  ctx.beginPath();
+  ctx.moveTo(-60, CFG.GROUND);
+  ctx.lineTo(110, 296);
+  ctx.lineTo(250, 378);
+  ctx.lineTo(410, 258);
+  ctx.lineTo(590, 372);
+  ctx.lineTo(770, 288);
+  ctx.lineTo(950, 362);
+  ctx.lineTo(1080, CFG.GROUND);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#0c111c';
+  ctx.beginPath();
+  ctx.moveTo(-60, CFG.GROUND);
+  ctx.lineTo(180, 372);
+  ctx.lineTo(330, 412);
+  ctx.lineTo(520, 350);
+  ctx.lineTo(700, 418);
+  ctx.lineTo(880, 366);
+  ctx.lineTo(1080, CFG.GROUND);
+  ctx.closePath();
+  ctx.fill();
+
+  // 地面
+  const g2 = ctx.createLinearGradient(0, CFG.GROUND, 0, H);
+  g2.addColorStop(0, '#141724');
+  g2.addColorStop(1, '#05060a');
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, CFG.GROUND, W, H - CFG.GROUND);
+
+  // 地平线高光
+  const g3 = ctx.createLinearGradient(0, CFG.GROUND - 2, 0, CFG.GROUND + 26);
+  g3.addColorStop(0, 'rgba(130,190,255,0.30)');
+  g3.addColorStop(1, 'rgba(130,190,255,0)');
+  ctx.fillStyle = g3;
+  ctx.fillRect(0, CFG.GROUND - 2, W, 28);
+
+  // 场地标记
+  ctx.strokeStyle = 'rgba(120,180,255,0.10)';
+  ctx.lineWidth = 2;
+  for (let x = 100; x < W; x += 100) {
+    ctx.beginPath();
+    ctx.moveTo(x, CFG.GROUND + 40);
+    ctx.lineTo(x, H);
+    ctx.stroke();
+  }
+}
+
+/* ============================== 绘制：HUD ============================== */
+function roundRect(x, y, w, h, r) {
+  w = Math.max(0, w);
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawBar(x, y, w, h, ratio, color, mirror) {
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  roundRect(x, y, w, h, h / 2);
+  ctx.fill();
+
+  const fw = w * clamp(ratio, 0, 1);
+  if (fw > 1) {
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = color;
+    roundRect(mirror ? x + w - fw : x, y, fw, h, h / 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.lineWidth = 1.5;
+  roundRect(x, y, w, h, h / 2);
+  ctx.stroke();
+}
+
+function drawHUD() {
+  const barW = 330, barH = 16, top = 30;
+
+  // 玩家
+  drawBar(50, top, barW, barH, player.hp / player.maxHp, '#4fd1ff', false);
+  drawBar(50, top + 22, barW * 0.78, 7, player.stam / player.maxStam, '#7be3a8', false);
+  ctx.fillStyle = '#cfeaff';
+  ctx.font = 'bold 17px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('你', 50, top - 9);
+
+  // 敌人
+  drawBar(W - 50 - barW, top, barW, barH, enemy.hp / enemy.maxHp, '#ff6b6b', true);
+  drawBar(W - 50 - barW * 0.78, top + 22, barW * 0.78, 7, enemy.stam / enemy.maxStam, '#e3a87b', true);
+  ctx.fillStyle = '#ffd0cc';
+  ctx.textAlign = 'right';
+  ctx.fillText(enemy.name, W - 50, top - 9);
+
+  // 中间
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(200,225,255,0.35)';
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillText('VS', W / 2, top + 14);
+}
+
+/* ============================== 绘制：覆盖层 ============================== */
+function drawOverlay() {
+  if (gameState === 'title') {
+    ctx.fillStyle = 'rgba(3,5,12,0.72)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+
+    ctx.save();
+    ctx.shadowColor = '#5fc8ff';
+    ctx.shadowBlur = 40;
+    ctx.fillStyle = '#eaf6ff';
+    ctx.font = 'bold 62px system-ui, sans-serif';
+    ctx.fillText('刀 锋 对 决', W / 2, 168);
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(160,200,240,0.75)';
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.fillText('B L A D E   D U E L', W / 2, 202);
+
+    ctx.fillStyle = 'rgba(220,235,255,0.9)';
+    ctx.font = '17px system-ui, sans-serif';
+    const lines = [
+      'A / D  或  ← →   移动',
+      'J  劈砍（慢、伤害高）      K  突刺（快、距离远）',
+      'L  按住格挡    空格  后跳闪避（无敌帧）',
+      '',
+      '在对手刀落下的一瞬间按下格挡 —— 弹反，让对手露出巨大破绽',
+    ];
+    lines.forEach((s, i) => ctx.fillText(s, W / 2, 268 + i * 30));
+
+    ctx.fillStyle = '#8fe8ff';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText('按 回车 / 空格 开始', W / 2, 462);
+
+    ctx.fillStyle = 'rgba(180,200,230,0.7)';
+    ctx.font = '15px system-ui, sans-serif';
+    ctx.fillText('难度： 1 简单   2 普通   3 困难   （当前：' + DIFF[difficulty].name + '）', W / 2, 502);
+  }
+
+  if (gameState === 'over' && overTimer <= 0) {
+    const win = player.hp > 0;
+    ctx.fillStyle = 'rgba(3,5,12,0.68)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+    ctx.save();
+    ctx.shadowColor = win ? '#5fc8ff' : '#ff6b6b';
+    ctx.shadowBlur = 44;
+    ctx.fillStyle = win ? '#eaf6ff' : '#ffd5d0';
+    ctx.font = 'bold 68px system-ui, sans-serif';
+    ctx.fillText(win ? '胜  利' : '败  北', W / 2, 250);
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(210,230,255,0.85)';
+    ctx.font = '20px system-ui, sans-serif';
+    ctx.fillText(win ? '刀未染血，人已伏地。' : '这一刀，还是慢了半拍。', W / 2, 306);
+
+    ctx.fillStyle = '#8fe8ff';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillText('按 R 再战一局', W / 2, 392);
+  }
+}
+
+/* ============================== 游戏状态 ============================== */
+let gameState = 'title';
+let overTimer = 0;
+let difficulty = 1;
+
+const player = new Fighter({ x: 360, facing: 1, color: '#7fe3ff', name: '你', isPlayer: true });
+const enemy  = new Fighter({ x: 640, facing: -1, color: '#ff7a6b', name: '浪人' });
+const ai = new AIController(difficulty);
+
+function startGame() {
+  player.reset(360, 1);
+  enemy.reset(640, -1);
+  ai.reset();
+  ai.setLevel(difficulty);
+  particles.length = 0;
+  shakeAmt = 0;
+  gameState = 'fight';
+  overTimer = 0;
+}
+
+function getPlayerInput() {
+  return {
+    left: !!(keys['KeyA'] || keys['ArrowLeft']),
+    right: !!(keys['KeyD'] || keys['ArrowRight']),
+    slash: !!pressed['KeyJ'],
+    thrust: !!pressed['KeyK'],
+    block: !!keys['KeyL'],
+    dodge: !!pressed['Space'],
+  };
+}
+
+function separate(a, b) {
+  const d = b.x - a.x;
+  const dist = Math.abs(d);
+  if (dist < CFG.MIN_DIST) {
+    const push = (CFG.MIN_DIST - dist) / 2;
+    const s = Math.sign(d) || 1;
+    a.x -= push * s;
+    b.x += push * s;
+    a.x = clamp(a.x, CFG.BOUND_L, CFG.BOUND_R);
+    b.x = clamp(b.x, CFG.BOUND_L, CFG.BOUND_R);
+  }
+}
+
+/* ============================== 主循环 ============================== */
+let lastTime = 0;
+
+function update(dt) {
+  // 震动衰减
+  if (shakeAmt > 0.2) shakeAmt *= Math.pow(0.0015, dt);
+  else shakeAmt = 0;
+
+  if (gameState === 'title') {
+    if (pressed['Digit1']) { difficulty = 0; ai.setLevel(0); sfx.ui(); }
+    if (pressed['Digit2']) { difficulty = 1; ai.setLevel(1); sfx.ui(); }
+    if (pressed['Digit3']) { difficulty = 2; ai.setLevel(2); sfx.ui(); }
+    if (pressed['Enter'] || pressed['Space']) { ensureAudio(); sfx.ui(); startGame(); }
+    updateParticles(dt);
+    return;
+  }
+
+  let pInput = NO_INPUT, eInput = NO_INPUT;
+  if (gameState === 'fight') {
+    pInput = getPlayerInput();
+    eInput = ai.update(dt, enemy, player);
+  }
+
+  player.update(dt, pInput, enemy);
+  enemy.update(dt, eInput, player);
+  separate(player, enemy);
+  updateParticles(dt);
+
+  if (gameState === 'fight' && (player.hp <= 0 || enemy.hp <= 0)) {
+    gameState = 'over';
+    overTimer = 1.5;
+    sfx.ko();
+    shakeAmt = 18;
+  }
+
+  if (gameState === 'over') {
+    overTimer -= dt;
+    if (overTimer <= 0 && pressed['KeyR']) {
+      sfx.ui();
+      startGame();
+    }
+  }
+}
+
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  ctx.save();
+  if (shakeAmt > 0.2) {
+    ctx.translate(rand(-shakeAmt, shakeAmt) * 0.5, rand(-shakeAmt, shakeAmt) * 0.5);
+  }
+
+  drawBackground();
+  drawFighter(enemy);
+  drawFighter(player);
+  drawParticles();
+
+  ctx.restore();
+
+  if (gameState !== 'title') drawHUD();
+  drawOverlay();
+
+  // 标题界面也画两个人当背景
+  if (gameState === 'title') {
+    // 什么都不做，覆盖层已经挡住了
+  }
+}
+
+function loop(ts) {
+  if (!lastTime) lastTime = ts;
+  let dt = (ts - lastTime) / 1000;
+  lastTime = ts;
+  dt = Math.min(dt, 0.033);
+
+  update(dt);
+  render();
+
+  // 清空单帧按键
+  for (const k in pressed) delete pressed[k];
+
+  requestAnimationFrame(loop);
+}
+
+// 标题界面也让两个角色摆着
+player.reset(360, 1);
+enemy.reset(640, -1);
+
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
