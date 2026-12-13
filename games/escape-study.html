@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>密室逃脱 · 最后一间书房</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    min-height:100vh;padding:22px 16px 40px;
+    background:radial-gradient(ellipse at 50% -10%,#232733,#0a0b0e 65%);
+    color:#d7dbe3;font-family:"Georgia","Songti SC","Noto Serif SC",serif;
+    display:flex;justify-content:center;transition:background .6s;
+  }
+  body.dark{background:radial-gradient(ellipse at 50% -10%,#0e1014,#040405 70%)}
+  #app{width:min(960px,100%);display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
+  @media(max-width:760px){#app{grid-template-columns:1fr}}
+  .panel{
+    background:rgba(26,29,38,.92);border:1px solid #2b303c;border-radius:14px;
+    padding:20px 22px;transition:background .5s,border-color .5s;
+  }
+  body.dark .panel{background:rgba(13,15,20,.94);border-color:#1b1f27}
+  h1{font-size:18px;font-weight:600;letter-spacing:.18em;color:#d8b26a;margin-bottom:16px}
+  h2{font-size:11px;font-weight:600;letter-spacing:.26em;color:#7b8494;margin-bottom:12px}
+  #scene{font-size:15px;line-height:1.95;color:#aeb6c6;min-height:90px}
+  .hotspots{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:22px}
+  .hotspots button{
+    padding:13px 8px;background:#232833;border:1px solid #333a48;border-radius:9px;
+    color:#c8cedb;font-family:inherit;font-size:14px;cursor:pointer;
+    transition:transform .15s,background .15s,border-color .15s;
+  }
+  .hotspots button:hover{background:#2e3543;border-color:#d8b26a;color:#f0e3c6;transform:translateY(-2px)}
+  .inv{display:flex;flex-wrap:wrap;gap:8px;min-height:44px}
+  .inv button{
+    display:flex;align-items:center;gap:6px;padding:9px 13px;background:#232833;
+    border:1px solid #333a48;border-radius:8px;color:#c8cedb;
+    font-family:inherit;font-size:13px;cursor:pointer;transition:.15s;
+  }
+  .inv button:hover{border-color:#d8b26a;background:#2e3543}
+  .inv .empty{font-size:13px;color:#5a616e;line-height:44px}
+  .log{display:flex;flex-direction:column;gap:10px;max-height:300px;overflow-y:auto;padding-right:4px}
+  .log p{font-size:13.5px;line-height:1.8;color:#98a0b0;border-left:2px solid #262b36;padding-left:11px}
+  .log p:first-child{color:#e8ebf2;border-left-color:#d8b26a}
+  .log::-webkit-scrollbar{width:4px}
+  .log::-webkit-scrollbar-thumb{background:#333a48;border-radius:4px}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:10;
+    display:flex;align-items:center;justify-content:center;backdrop-filter:blur(3px)}
+  .modal.hidden{display:none}
+  .modal-box{background:#1a1d26;border:1px solid #343b4a;border-radius:14px;
+    padding:26px;width:min(340px,90vw);text-align:center}
+  .modal-box p{font-size:14px;color:#a8b0c0;margin-bottom:16px;line-height:1.7}
+  .modal-box input{
+    width:100%;padding:12px;text-align:center;font-size:26px;letter-spacing:.5em;
+    text-indent:.5em;font-family:inherit;background:#0f1116;border:1px solid #343b4a;
+    border-radius:8px;color:#d8b26a;outline:none;
+  }
+  .modal-box input:focus{border-color:#d8b26a}
+  .modal-btns{display:flex;gap:10px;margin-top:16px}
+  .modal-btns button{
+    flex:1;padding:11px;border-radius:8px;border:1px solid #343b4a;background:#232833;
+    color:#c8cedb;font-family:inherit;font-size:14px;cursor:pointer;transition:.15s;
+  }
+  .modal-btns button:hover{background:#2e3543}
+  .modal-btns button.primary{background:#d8b26a;color:#171a20;border-color:#d8b26a;font-weight:600}
+  .modal-btns button.primary:hover{background:#e6c483}
+</style>
+</head>
+<body>
+<div id="app">
+  <main class="panel">
+    <h1>最后一间书房</h1>
+    <p id="scene"></p>
+    <div id="hotspots" class="hotspots"></div>
+  </main>
+  <aside style="display:flex;flex-direction:column;gap:16px">
+    <section class="panel">
+      <h2>随身物品</h2>
+      <div id="inv" class="inv"></div>
+    </section>
+    <section class="panel">
+      <h2>记录</h2>
+      <div id="log" class="log"></div>
+    </section>
+  </aside>
+</div>
+
+<div id="pad" class="modal hidden">
+  <div class="modal-box">
+    <p>铁门上嵌着一个四位数的密码锁。</p>
+    <input id="code" maxlength="4" inputmode="numeric" placeholder="————" autocomplete="off">
+    <div class="modal-btns">
+      <button data-close>取消</button>
+      <button class="primary" data-submit>开锁</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============ 游戏状态 ============ */
+const S = {
+  inv: [],          // 背包:物品 id 数组
+  lightOn: true,    // 房间灯是否亮着
+  flashOn: false,   // 手电筒是否打开
+  escaped: false,   // 是否已通关
+  seen: {},         // 记录已触发过的一次性事件
+  logs: []          // 日志
+};
+
+/* 答案写在这里,想改谜题就改这行 */
+const PASSWORD = '4927';
+
+/* ============ 物品表 ============ */
+const ITEMS = {
+  key:        { name:'黄铜钥匙', icon:'🔑', tip:'一把细长的黄铜钥匙,应该能打开某个小锁。' },
+  flashlight: { name:'手电筒',   icon:'🔦', tip:'一只掉漆的旧手电筒,还能用。' },
+  note:       { name:'纸条',     icon:'📜', tip:'「有些东西,只有熄灭灯之后才看得见。」' }
+};
+
+/* ============ 场景热点 ============ */
+function hotspotList(){
+  if (S.escaped) return [];
+  return [
+    { id:'door',   label:'铁门' },
+    { id:'switch', label:'电灯开关' + (S.lightOn ? '(开)' : '(关)') },
+    { id:'desk',   label:'书桌' },
+    { id:'drawer', label:'抽屉' },
+    { id:'plant',  label:'花盆' },
+    { id:'shelf',  label:'书架' },
+    { id:'wall',   label:'墙壁' },
+    { id:'window', label:'窗户' }
+  ];
+}
+
+function canSee(){ return S.lightOn || S.flashOn; }
+
+function sceneDesc(){
+  if (S.escaped) return '门外是一条长长的走廊,应急灯泛着微弱的绿光。你自由了。';
+  if (!S.lightOn && !S.flashOn) return '一片漆黑。你只能听见自己的心跳,和远处管道里隐约的水声。';
+  if (!S.lightOn && S.flashOn)  return '手电筒的光柱在房间里游移,灰尘在光束中缓缓翻滚。';
+  return '你在一间狭小的书房里醒来,头痛欲裂。空气里有霉味和旧纸的味道。唯一的出口是一扇铁门,门边嵌着一个四位数的密码锁。';
+}
+
+/* ============ 渲染 ============ */
+function render(){
+  document.body.classList.toggle('dark', !S.lightOn);
+  document.getElementById('scene').textContent = sceneDesc();
+
+  const hs = hotspotList();
+  document.getElementById('hotspots').innerHTML = S.escaped
+    ? '<button data-restart>重新开始</button>'
+    : hs.map(h => `<button data-hot="${h.id}">${h.label}</button>`).join('');
+
+  document.getElementById('inv').innerHTML = S.inv.length
+    ? S.inv.map(id => `<button data-item="${id}">${ITEMS[id].icon}<span>${ITEMS[id].name}</span></button>`).join('')
+    : '<span class="empty">空空如也</span>';
+
+  renderLog();
+}
+
+function renderLog(){
+  document.getElementById('log').innerHTML =
+    S.logs.map(t => `<p>${t}</p>`).join('');
+}
+
+function say(text){
+  S.logs.unshift(text);
+  renderLog();
+}
+
+/* ============ 交互处理 ============ */
+const H = {
+  door(){ openPad(); },
+
+  switch(){
+    S.lightOn = !S.lightOn;
+    if (S.lightOn){ S.flashOn = false; say('啪——灯亮了,刺眼的白光让你眯起眼睛。'); }
+    else say('啪——灯灭了。房间陷入一片浓稠的黑暗。');
+    render();
+  },
+
+  desk(){
+    say('一张旧书桌,桌面摊着没写完的日记,墨迹早已干涸。抽屉关得严严实实。');
+    render();
+  },
+
+  drawer(){
+    if (S.inv.includes('flashlight')){
+      say('抽屉里已经空了,只剩一层薄灰。'); return render();
+    }
+    if (!S.inv.includes('key')){
+      say('抽屉上挂着一把小铜锁,锁孔很细,需要一把钥匙。'); return render();
+    }
+    S.inv.push('flashlight', 'note');
+    say('钥匙轻轻一转,铜锁"咔"地弹开。抽屉里躺着一把手电筒,和一张折好的纸条。');
+    say('纸条上写着:「有些东西,只有熄灭灯之后才看得见。」');
+    render();
+  },
+
+  plant(){
+    if (S.inv.includes('key')){
+      say('花盆里的泥土被翻得乱七八糟,再没有别的东西了。'); return render();
+    }
+    S.inv.push('key');
+    say('你拨开枯死的绿植和泥土,指尖碰到一个冰凉坚硬的东西——一把黄铜钥匙。');
+    render();
+  },
+
+  shelf(){
+    if (S.seen.shelf){
+      say('书架上都是些发霉的旧书,没什么好看的了。'); return render();
+    }
+    S.seen.shelf = true;
+    say('你从书架上抽出一本《光学原理》,扉页上有一行褪色的钢笔字:');
+    say('「致后来者:四位数的密码,就写在墙上。别浪费你的眼睛。」');
+    render();
+  },
+
+  wall(){
+    if (!S.lightOn && S.flashOn){
+      if (!S.seen.wall){
+        S.seen.wall = true;
+        say('手电筒的光柱扫过墙面,灰尘在光里翻滚。忽然,墙上浮出一行幽幽的荧光数字:');
+        say('4　　9　　2　　7');
+      } else {
+        say('墙上的荧光数字依然清晰:4　9　2　7');
+      }
+    } else if (S.lightOn){
+      say('米白色的墙纸有些剥落,看不出任何特别之处。也许换个光线条件会有不同。');
+    } else {
+      say('太黑了,你只能看到一片虚无。');
+    }
+    render();
+  },
+
+  window(){
+    say('窗户外被木板钉死了,缝隙里透进一丝冷风。翻出去是不可能了。');
+    render();
+  }
+};
+
+function handle(id){
+  if (S.escaped) return;
+  // 黑暗保护:看不见的时候只能摸黑操作开关、门和墙
+  if (!canSee() && !['switch', 'door', 'wall'].includes(id)){
+    say('一片漆黑,你什么也看不见。得先找到光源。');
+    return render();
+  }
+  if (H[id]) H[id]();
+}
+
+/* ============ 物品使用 ============ */
+function useItem(id){
+  if (S.escaped) return;
+  if (id === 'flashlight'){
+    if (S.lightOn){
+      S.flashOn = !S.flashOn;
+      say('你按了按手电筒。房间里的灯太亮,光柱几乎看不出来。');
+    } else {
+      S.flashOn = !S.flashOn;
+      say(S.flashOn ? '你按下开关,一道光柱刺破黑暗。' : '你关掉了手电筒,黑暗重新合拢。');
+    }
+    return render();
+  }
+  say(ITEMS[id].tip);
+}
+
+/* ============ 密码锁 ============ */
+function openPad(){
+  document.getElementById('pad').classList.remove('hidden');
+  const inp = document.getElementById('code');
+  inp.value = '';
+  setTimeout(() => inp.focus(), 50);
+}
+function closePad(){
+  document.getElementById('pad').classList.add('hidden');
+}
+function tryCode(){
+  const v = document.getElementById('code').value.trim();
+  if (v === PASSWORD){
+    closePad();
+    S.escaped = true;
+    say('锁芯发出沉重的咔哒声,铁门缓缓向内打开。走廊尽头,应急灯亮着。');
+    say('你走了出去。');
+    render();
+  } else {
+    say('密码错误,锁纹丝不动。');
+    render();
+  }
+}
+
+/* ============ 事件绑定(委托) ============ */
+document.getElementById('hotspots').addEventListener('click', e => {
+  const hot = e.target.closest('[data-hot]');
+  if (hot) return handle(hot.dataset.hot);
+  if (e.target.closest('[data-restart]')) location.reload();
+});
+
+document.getElementById('inv').addEventListener('click', e => {
+  const item = e.target.closest('[data-item]');
+  if (item) useItem(item.dataset.item);
+});
+
+document.getElementById('pad').addEventListener('click', e => {
+  if (e.target.closest('[data-close]') || e.target.id === 'pad') return closePad();
+  if (e.target.closest('[data-submit]')) return tryCode();
+});
+
+document.getElementById('code').addEventListener('keydown', e => {
+  if (e.key === 'Enter') tryCode();
+});
+
+/* ============ 开局 ============ */
+say('你睁开眼,不知道自己是怎么到这里来的。');
+render();
+</script>
+</body>
+</html>
