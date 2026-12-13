@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>神射手 · Archer</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;background:#08060f;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex;align-items:center;justify-content:center;color:#eaf1ff}
+  #stage{position:relative;width:min(100vw,150vh);aspect-ratio:3/2;
+    border-radius:14px;overflow:hidden;touch-action:none;
+    box-shadow:0 0 90px rgba(255,140,90,.16),0 0 0 1px rgba(255,255,255,.07) inset;
+    font-size:16px}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  #hud{position:absolute;inset:0;pointer-events:none;padding:1em 1.4em;
+    display:flex;justify-content:space-between;align-items:flex-start}
+  .hud-label{font-size:.72em;letter-spacing:.22em;color:rgba(210,225,255,.5);margin-bottom:.15em}
+  .hud-value{font-size:2em;font-weight:800;font-variant-numeric:tabular-nums;
+    text-shadow:0 0 18px rgba(255,190,120,.5)}
+  .right{text-align:right}
+  #combo{position:absolute;left:50%;top:13%;transform:translateX(-50%);
+    font-size:1.55em;font-weight:800;color:#ffd45e;opacity:0;transition:opacity .2s;
+    text-shadow:0 0 24px rgba(255,190,60,.85);letter-spacing:.05em;pointer-events:none;white-space:nowrap}
+  #overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    background:rgba(8,6,18,.82);backdrop-filter:blur(6px);opacity:0;pointer-events:none;
+    transition:opacity .28s}
+  #overlay.show{opacity:1;pointer-events:auto}
+  .panel{text-align:center;padding:2em 1.8em;max-width:92%}
+  h1{font-size:2.4em;font-weight:900;letter-spacing:.06em;margin-bottom:.5em;
+    background:linear-gradient(100deg,#ffd45e,#ff8a5c,#ff5c8a);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  #ovText{font-size:.9em;line-height:2;color:#a8b6d4;margin-bottom:1.6em}
+  #ovText b{color:#ffd45e;font-size:1.25em}
+  button{font:inherit;font-size:1em;font-weight:800;padding:.8em 2.6em;border:none;
+    border-radius:999px;cursor:pointer;color:#1a0f05;
+    background:linear-gradient(135deg,#ffd45e,#ff9a4d);
+    box-shadow:0 10px 30px rgba(255,170,60,.45);
+    transition:transform .12s,box-shadow .12s}
+  button:active{transform:scale(.94);box-shadow:0 4px 14px rgba(255,170,60,.4)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="hud">
+    <div><div class="hud-label">得分</div><div class="hud-value" id="score">0</div></div>
+    <div class="right"><div class="hud-label">剩余时间</div><div class="hud-value" id="time">60</div></div>
+  </div>
+  <div id="combo"></div>
+  <div id="overlay">
+    <div class="panel">
+      <h1 id="ovTitle">神射手</h1>
+      <div id="ovText"></div>
+      <button id="btnStart">开始挑战</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+// ==================== 常量 ====================
+const W = 900, H = 600;
+const GROUND = 520;
+const GRAVITY = 1000;
+const MIN_SPEED = 420;
+const MAX_SPEED = 1350;
+const GAME_TIME = 60;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const stage = document.getElementById('stage');
+const scoreEl = document.getElementById('score');
+const timeEl = document.getElementById('time');
+const comboEl = document.getElementById('combo');
+const overlay = document.getElementById('overlay');
+const ovTitle = document.getElementById('ovTitle');
+const ovText = document.getElementById('ovText');
+const btnStart = document.getElementById('btnStart');
+
+// ==================== 工具 ====================
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const TAU = Math.PI * 2;
+
+function rr(x, y, w, h, r){
+  if (w < 2 * r) r = w / 2;
+  if (h < 2 * r) r = h / 2;
+  if (r < 0) r = 0;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// 线段与圆相交
+function segCircle(x1, y1, x2, y2, cx, cy, r){
+  const dx = x2 - x1, dy = y2 - y1;
+  const fx = x1 - cx, fy = y1 - cy;
+  const a = dx * dx + dy * dy;
+  if (a < 0.0001) return fx * fx + fy * fy <= r * r;
+  const b = 2 * (fx * dx + fy * dy);
+  const c = fx * fx + fy * fy - r * r;
+  let disc = b * b - 4 * a * c;
+  if (disc < 0) return false;
+  disc = Math.sqrt(disc);
+  const t1 = (-b - disc) / (2 * a);
+  const t2 = (-b + disc) / (2 * a);
+  return (t1 >= 0 && t1 <= 1) || (t2 >= 0 && t2 <= 1) || c < 0;
+}
+
+// ==================== 画布适配 ====================
+function fit(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr;
+  cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  stage.style.fontSize = (stage.clientWidth / W * 16) + 'px';
+}
+
+// ==================== 音效 ====================
+let actx = null;
+function initAudio(){
+  if (!actx){
+    try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){}
+  }
+  if (actx && actx.state === 'suspended') actx.resume();
+}
+function beep(freq, dur, type, vol, slideTo, delay){
+  if (!actx) return;
+  const t = actx.currentTime + (delay || 0);
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = type || 'sine';
+  o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(vol || 0.06, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(actx.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+const sfxShoot = () => beep(900, 0.16, 'triangle', 0.05, 170);
+const sfxHit   = () => { beep(1046, 0.20, 'sine', 0.07); beep(1568, 0.22, 'sine', 0.05, null, 0.035); };
+const sfxGold  = () => { [784,1046,1318,1568].forEach((f,i) => beep(f, 0.22, 'sine', 0.06, null, i*0.04)); };
+const sfxEnd   = () => { [660,520,392,262].forEach((f,i) => beep(f, 0.3, 'triangle', 0.07, null, i*0.12)); };
+
+// ==================== 状态 ====================
+const bow = { x: 138, y: GROUND - 74 };
+const archerX = 104;
+
+const game = {
+  running: false, over: false,
+  time: GAME_TIME, score: 0,
+  combo: 0, comboTimer: 0,
+  hits: 0, shots: 0,
+  spawnTimer: 0.6,
+  targets: [], arrows: [], stuck: [], particles: [], popups: [],
+  best: 0
+};
+try { game.best = parseInt(localStorage.getItem('archer_best') || '0', 10) || 0; } catch(e){}
+
+let aimAngle = -Math.PI / 4;
+let charging = false;
+let power = 0;
+let mouseX = 620, mouseY = 240;
+let shownScore = -1, shownTime = -1;
+
+// 云
+const clouds = [];
+for (let i = 0; i < 8; i++){
+  clouds.push({ x: rand(-100, W), y: rand(40, 270), s: rand(0.6, 1.6), a: rand(0.05, 0.15), v: rand(4, 13) });
+}
+
+// ==================== 生成靶子 ====================
+function spawnTarget(diff){
+  const r = Math.random();
+  let type;
+  if (r < 0.10) type = 'gold';
+  else if (r < 0.42) type = 'balloon';
+  else if (r < 0.70) type = 'bird';
+  else type = 'target';
+
+  const baseY = rand(110, 400);
+  const baseSpeed = 95 + diff * 100;
+
+  const t = {
+    type, x: W + 60, y: baseY, baseY,
+    phase: rand(0, TAU), freq: 1, amp: 0,
+    vx: -baseSpeed, r: 24, score: 10, color: '#ff5c5c'
+  };
+
+  if (type === 'target'){
+    t.r = 27; t.vx = -baseSpeed * 0.75; t.score = 10;
+  } else if (type === 'balloon'){
+    t.r = 17; t.vx = -baseSpeed * 1.05;
+    t.amp = rand(15, 32); t.freq = rand(1.2, 2.0);
+    t.score = 20;
+    t.color = ['#ff6b9d', '#5ce1ff', '#9d7bff', '#5cffa8'][randi(0, 3)];
+  } else if (type === 'bird'){
+    t.r = 15; t.vx = -baseSpeed * 1.6;
+    t.amp = rand(35, 62); t.freq = rand(2.2, 3.2);
+    t.score = 30; t.color = '#ffd45e';
+  } else {
+    t.r = 21; t.vx = -baseSpeed * 1.15;
+    t.amp = rand(20, 42); t.freq = rand(1.6, 2.4);
+    t.score = 50; t.color = '#ffd45e';
+  }
+
+  game.targets.push(t);
+}
+
+// ==================== 粒子 / 飘字 ====================
+function burst(x, y, n, color, spd){
+  for (let i = 0; i < n; i++){
+    const a = Math.random() * TAU;
+    const s = rand(spd * 0.25, spd);
+    const life = rand(0.4, 0.9);
+    game.particles.push({
+      x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      life, max: life, color, r: rand(1.5, 4)
+    });
+  }
+}
+
+// ==================== 命中 ====================
+function hitTarget(t){
+  game.hits++;
+  game.combo++;
+  game.comboTimer = 2.6;
+
+  const mult = Math.min(game.combo - 1, 8);
+  const gain = t.score + mult * 5;
+  game.score += gain;
+
+  const isGold = t.type === 'gold';
+  game.popups.push({
+    x: t.x, y: t.y - 8, text: '+' + gain, life: 1.1, vy: -80,
+    color: isGold ? '#ffe680' : '#ffffff',
+    size: isGold ? 32 : 24
+  });
+
+  burst(t.x, t.y, isGold ? 28 : 16, t.color, 360);
+  if (isGold) sfxGold(); else sfxHit();
+}
+
+// ==================== 射击 ====================
+function shoot(){
+  const speed = MIN_SPEED + power * (MAX_SPEED - MIN_SPEED);
+  const ang = aimAngle;
+  const sx = bow.x + Math.cos(ang) * 26;
+  const sy = bow.y + Math.sin(ang) * 26;
+
+  game.arrows.push({
+    x: sx, y: sy,
+    vx: Math.cos(ang) * speed,
+    vy: Math.sin(ang) * speed,
+    angle: ang, life: 6
+  });
+
+  game.shots++;
+  power = 0;
+  sfxShoot();
+  burst(sx, sy, 3, 'rgba(255,225,160,0.9)', 110);
+}
+
+// ==================== 流程 ====================
+function startGame(){
+  game.running = true;
+  game.over = false;
+  game.time = GAME_TIME;
+  game.score = 0;
+  game.combo = 0;
+  game.comboTimer = 0;
+  game.hits = 0;
+  game.shots = 0;
+  game.spawnTimer = 0.5;
+  game.targets.length = 0;
+  game.arrows.length = 0;
+  game.stuck.length = 0;
+  game.particles.length = 0;
+  game.popups.length = 0;
+  power = 0;
+  charging = false;
+  aimAngle = -Math.PI / 5;
+  shownScore = -1; shownTime = -1;
+  overlay.classList.remove('show');
+  initAudio();
+}
+
+function endGame(){
+  game.running = false;
+  game.over = true;
+  game.best = Math.max(game.best, game.score);
+  try { localStorage.setItem('archer_best', String(game.best)); } catch(e){}
+  sfxEnd();
+
+  const acc = game.shots ? Math.round(game.hits / game.shots * 100) : 0;
+  ovTitle.textContent = '时间到！';
+  ovText.innerHTML =
+    `本局得分 <b>${game.score}</b><br>` +
+    `命中 <b>${game.hits}</b> / 射出 <b>${game.shots}</b> · 命中率 <b>${acc}%</b><br>` +
+    `最高纪录 <b>${game.best}</b>`;
+  btnStart.textContent = '再来一局';
+  overlay.classList.add('show');
+}
+
+function showStart(){
+  ovTitle.textContent = '神射手';
+  ovText.innerHTML =
+    '按住鼠标左键蓄力，松开射箭<br>' +
+    '瞄准飞过的靶子、气球和飞鸟<br>' +
+    '连击越高，单发得分越多<br>' +
+    '<span style="color:#ffd45e">最高纪录 ' + game.best + ' 分</span>';
+  btnStart.textContent = '开始挑战';
+  overlay.classList.add('show');
+}
+
+// ==================== 更新 ====================
+function update(dt){
+  // 云
+  for (const c of clouds){
+    c.x -= c.v * dt;
+    if (c.x < -180){ c.x = W + rand(60, 200); c.y = rand(40, 270); }
+  }
+
+  if (game.running){
+    game.time -= dt;
+    if (game.time <= 0){ game.time = 0; endGame(); }
+
+    if (charging) power = Math.min(1, power + dt * 1.25);
+
+    if (game.comboTimer > 0){
+      game.comboTimer -= dt;
+      if (game.comboTimer <= 0) game.combo = 0;
+    }
+
+    // 难度曲线
+    const elapsed = GAME_TIME - game.time;
+    const diff = clamp(elapsed / 42, 0, 1);
+
+    game.spawnTimer -= dt;
+    if (game.spawnTimer <= 0){
+      spawnTarget(diff);
+      game.spawnTimer = (1.15 - diff * 0.6) * rand(0.65, 1.25);
+    }
+
+    // 靶子移动
+    for (let i = game.targets.length - 1; i >= 0; i--){
+      const t = game.targets[i];
+      t.x += t.vx * dt;
+      t.phase += dt * t.freq;
+      t.y = t.baseY + Math.sin(t.phase) * t.amp;
+      if (t.x < -90) game.targets.splice(i, 1);
+    }
+
+    // 箭
+    for (let i = game.arrows.length - 1; i >= 0; i--){
+      const a = game.arrows[i];
+      const px = a.x, py = a.y;
+      a.vy += GRAVITY * dt;
+      a.x += a.vx * dt;
+      a.y += a.vy * dt;
+      a.angle = Math.atan2(a.vy, a.vx);
+      a.life -= dt;
+
+      let hitDone = false;
+      for (let j = game.targets.length - 1; j >= 0; j--){
+        const t = game.targets[j];
+        if (segCircle(px, py, a.x, a.y, t.x, t.y, t.r + 2)){
+          hitTarget(t);
+          game.targets.splice(j, 1);
+          hitDone = true;
+          break;
+        }
+      }
+      if (hitDone){ game.arrows.splice(i, 1); continue; }
+
+      if (a.y >= GROUND){
+        game.stuck.push({ x: a.x, life: 3.5 });
+        game.arrows.splice(i, 1);
+        continue;
+      }
+      if (a.x > W + 140 || a.x < -140 || a.y > H + 140 || a.life <= 0){
+        game.arrows.splice(i, 1);
+      }
+    }
+
+    for (let i = game.stuck.length - 1; i >= 0; i--){
+      game.stuck[i].life -= dt;
+      if (game.stuck[i].life <= 0) game.stuck.splice(i, 1);
+    }
+  }
+
+  // 粒子
+  for (let i = game.particles.length - 1; i >= 0; i--){
+    const p = game.particles[i];
+    p.life -= dt;
+    if (p.life <= 0){ game.particles.splice(i, 1); continue; }
+    p.vy += 600 * dt;
+    p.vx *= (1 - 1.2 * dt);
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+
+  // 飘字
+  for (let i = game.popups.length - 1; i >= 0; i--){
+    const p = game.popups[i];
+    p.life -= dt;
+    p.y += p.vy * dt;
+    p.vy *= (1 - 1.4 * dt);
+    if (p.life <= 0) game.popups.splice(i, 1);
+  }
+
+  // HUD
+  if (game.score !== shownScore){ scoreEl.textContent = game.score; shownScore = game.score; }
+  const tt = Math.ceil(game.time);
+  if (tt !== shownTime){ timeEl.textContent = tt; shownTime = tt; }
+
+  if (game.combo >= 2 && game.comboTimer > 0 && game.running){
+    comboEl.textContent = game.combo + ' 连击！';
+    comboEl.style.opacity = '1';
+  } else {
+    comboEl.style.opacity = '0';
+  }
+}
+
+// ==================== 绘制 ====================
+function drawSky(){
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND);
+  g.addColorStop(0, '#0b0a20');
+  g.addColorStop(0.35, '#1e1740');
+  g.addColorStop(0.62, '#4a2559');
+  g.addColorStop(0.83, '#9c3f5e');
+  g.addColorStop(1, '#e07a52');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, GROUND);
+}
+
+function drawSun(){
+  const sx = 700, sy = 370, r = 58;
+  const g = ctx.createRadialGradient(sx, sy, 8, sx, sy, r * 3.4);
+  g.addColorStop(0, 'rgba(255,205,130,0.55)');
+  g.addColorStop(0.42, 'rgba(255,140,80,0.16)');
+  g.addColorStop(1, 'rgba(255,120,60,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(sx, sy, r * 3.4, 0, TAU); ctx.fill();
+
+  ctx.fillStyle = '#ffcf8a';
+  ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.fill();
+}
+
+function drawClouds(){
+  for (const c of clouds){
+    ctx.save();
+    ctx.globalAlpha = c.a;
+    ctx.fillStyle = '#ffb8a0';
+    ctx.translate(c.x, c.y);
+    ctx.scale(c.s, c.s);
+    ctx.beginPath(); ctx.ellipse(0, 0, 62, 16, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-28, -9, 34, 14, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(32, -7, 40, 13, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawMountains(){
+  ctx.fillStyle = '#2a1c45';
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND);
+  ctx.lineTo(0, 392); ctx.lineTo(110, 300); ctx.lineTo(210, 372);
+  ctx.lineTo(330, 286); ctx.lineTo(450, 366); ctx.lineTo(580, 296);
+  ctx.lineTo(700, 360); ctx.lineTo(810, 312); ctx.lineTo(900, 366);
+  ctx.lineTo(900, GROUND);
+  ctx.closePath(); ctx.fill();
+
+  ctx.fillStyle = '#171029';
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND);
+  ctx.lineTo(0, 450); ctx.lineTo(150, 388); ctx.lineTo(290, 452);
+  ctx.lineTo(430, 396); ctx.lineTo(560, 456); ctx.lineTo(700, 402);
+  ctx.lineTo(900, 462); ctx.lineTo(900, GROUND);
+  ctx.closePath(); ctx.fill();
+}
+
+function drawGround(){
+  const g = ctx.createLinearGradient(0, GROUND, 0, H);
+  g.addColorStop(0, '#1b1230');
+  g.addColorStop(1, '#0d0918');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, GROUND, W, H - GROUND);
+
+  ctx.strokeStyle = 'rgba(255,150,90,0.32)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, GROUND); ctx.lineTo(W, GROUND); ctx.stroke();
+}
+
+function drawStuckArrows(){
+  for (const s of game.stuck){
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, s.life / 1.2) * 0.9;
+    ctx.translate(s.x, GROUND);
+    ctx.rotate(-1.0);
+    ctx.strokeStyle = '#e8d9b8';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-36, 0); ctx.stroke();
+    ctx.strokeStyle = '#ff8a5c';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-36, 0); ctx.lineTo(-46, -6);
+    ctx.moveTo(-36, 0); ctx.lineTo(-46, 6);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawTarget(t){
+  const { x, y, r, type } = t;
+  ctx.save();
+
+  if (type === 'target'){
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = '#e24a4a'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, r * 0.72, 0, TAU); ctx.fillStyle = '#f7f2e8'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, r * 0.44, 0, TAU); ctx.fillStyle = '#e24a4a'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, r * 0.16, 0, TAU); ctx.fillStyle = '#f7f2e8'; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,120,100,0.3)';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(x, y, r + 4, 0, TAU); ctx.stroke();
+
+  } else if (type === 'balloon'){
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y + r * 1.1);
+    ctx.quadraticCurveTo(x + 9, y + r * 1.1 + 18, x - 4, y + r * 1.1 + 34);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * 1.18, 0, 0, TAU);
+    ctx.fillStyle = t.color;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(x - r * 0.34, y - r * 0.42, r * 0.26, r * 0.36, -0.5, 0, TAU);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fill();
+
+  } else if (type === 'bird'){
+    const flap = Math.sin(t.phase * 6) * 0.7;
+    ctx.fillStyle = t.color;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 0.9, r * 0.55, 0, 0, TAU);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(x - 2, y - 2);
+    ctx.quadraticCurveTo(x - r * 1.1, y - r * (0.5 + flap * 0.7), x - r * 1.7, y + r * 0.2);
+    ctx.quadraticCurveTo(x - r * 0.9, y, x - 2, y + r * 0.3);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(x + 2, y - 2);
+    ctx.quadraticCurveTo(x + r * 1.1, y - r * (0.5 + flap * 0.7), x + r * 1.7, y + r * 0.2);
+    ctx.quadraticCurveTo(x + r * 0.9, y, x + 2, y + r * 0.3);
+    ctx.fill();
+
+    ctx.fillStyle = '#2a2030';
+    ctx.beginPath(); ctx.arc(x + r * 0.5, y - r * 0.15, 2.2, 0, TAU); ctx.fill();
+
+    ctx.fillStyle = '#ff9a4d';
+    ctx.beginPath();
+    ctx.moveTo(x + r * 0.85, y - r * 0.05);
+    ctx.lineTo(x + r * 1.42, y + r * 0.1);
+    ctx.lineTo(x + r * 0.85, y + r * 0.28);
+    ctx.closePath(); ctx.fill();
+
+  } else {
+    const pulse = 0.85 + Math.sin(t.phase * 3) * 0.15;
+    const glow = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 2.8);
+    glow.addColorStop(0, 'rgba(255,215,90,0.5)');
+    glow.addColorStop(1, 'rgba(255,215,90,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(x, y, r * 2.8, 0, TAU); ctx.fill();
+
+    ctx.beginPath(); ctx.arc(x, y, r * pulse, 0, TAU); ctx.fillStyle = '#ffd45e'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, r * pulse * 0.72, 0, TAU); ctx.fillStyle = '#fff4c2'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, r * pulse * 0.42, 0, TAU); ctx.fillStyle = '#f0a92b'; ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255,240,180,0.85)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++){
+      const a = t.phase * 1.5 + i * Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(a) * r * 1.2, y + Math.sin(a) * r * 1.2);
+      ctx.lineTo(x + Math.cos(a) * r * 1.75, y + Math.sin(a) * r * 1.75);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawBow(){
+  ctx.save();
+  ctx.translate(bow.x, bow.y);
+  ctx.rotate(aimAngle);
+
+  const R = 40;
+  const a0 = -Math.PI * 0.56, a1 = Math.PI * 0.56;
+
+  ctx.beginPath();
+  ctx.arc(0, 0, R, a0, a1);
+  ctx.strokeStyle = '#b07a3c';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, R - 2.5, a0 + 0.08, a1 - 0.08);
+  ctx.strokeStyle = 'rgba(255,215,150,0.5)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  const e0 = { x: R * Math.cos(a0), y: R * Math.sin(a0) };
+  const e1 = { x: R * Math.cos(a1), y: R * Math.sin(a1) };
+  const pull = charging ? 8 + power * 26 : 8;
+
+  ctx.beginPath();
+  ctx.moveTo(e0.x, e0.y);
+  ctx.lineTo(-pull, 0);
+  ctx.lineTo(e1.x, e1.y);
+  ctx.strokeStyle = 'rgba(235,242,255,0.9)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawNockedArrow(){
+  const pull = charging ? 8 + power * 26 : 8;
+  ctx.save();
+  ctx.translate(bow.x, bow.y);
+  ctx.rotate(aimAngle);
+
+  ctx.strokeStyle = '#e8d9b8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-pull, 0);
+  ctx.lineTo(-pull + 68, 0);
+  ctx.stroke();
+
+  ctx.fillStyle = '#dfe8f5';
+  ctx.beginPath();
+  ctx.moveTo(-pull + 68, 0);
+  ctx.lineTo(-pull + 56, -5);
+  ctx.lineTo(-pull + 56, 5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#ff8a5c';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-pull, 0); ctx.lineTo(-pull - 8, -5);
+  ctx.moveTo(-pull, 0); ctx.lineTo(-pull - 8, 5);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawArcher(){
+  const px = archerX;
+  const footY = GROUND;
+  const hipY = GROUND - 46;
+  const shoulderY = GROUND - 92;
+  const headY = GROUND - 112;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(px + 12, footY + 4, 44, 9, 0, 0, TAU);
+  ctx.fill();
+
+  // 腿
+  ctx.strokeStyle = '#2f3f63';
+  ctx.lineWidth = 9;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(px, hipY); ctx.lineTo(px - 18, footY);
+  ctx.moveTo(px, hipY); ctx.lineTo(px + 20, footY);
+  ctx.stroke();
+
+  // 身体
+  ctx.strokeStyle = '#3f5480';
+  ctx.lineWidth = 15;
+  ctx.beginPath();
+  ctx.moveTo(px, hipY); ctx.lineTo(px, shoulderY);
+  ctx.stroke();
+
+  // 头
+  ctx.fillStyle = '#f0c9a0';
+  ctx.beginPath(); ctx.arc(px, headY, 14, 0, TAU); ctx.fill();
+
+  ctx.fillStyle = '#5b3a8a';
+  ctx.beginPath();
+  ctx.arc(px, headY - 2, 14, Math.PI * 1.02, Math.PI * 2.02);
+  ctx.fill();
+
+  // 手臂
+  const pull = charging ? 8 + power * 26 : 8;
+  const handX = bow.x - Math.cos(aimAngle) * pull;
+  const handY = bow.y - Math.sin(aimAngle) * pull;
+
+  ctx.strokeStyle = '#f0c9a0';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(px, shoulderY + 4); ctx.lineTo(bow.x, bow.y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(px, shoulderY + 4); ctx.lineTo(handX, handY);
+  ctx.stroke();
+
+  drawBow();
+  if (game.running) drawNockedArrow();
+}
+
+function drawArrow(a){
+  ctx.save();
+  ctx.translate(a.x, a.y);
+  ctx.rotate(a.angle);
+
+  ctx.shadowColor = 'rgba(255,220,150,0.85)';
+  ctx.shadowBlur = 9;
+
+  ctx.strokeStyle = '#f0e2c4';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-40, 0); ctx.lineTo(0, 0);
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#eef4ff';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-12, -5);
+  ctx.lineTo(-12, 5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#ff8a5c';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-40, 0); ctx.lineTo(-50, -6);
+  ctx.moveTo(-40, 0); ctx.lineTo(-50, 6);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawTrajectory(){
+  if (!charging || !game.running) return;
+
+  const speed = MIN_SPEED + power * (MAX_SPEED - MIN_SPEED);
+  let x = bow.x + Math.cos(aimAngle) * 26;
+  let y = bow.y + Math.sin(aimAngle) * 26;
+  let vx = Math.cos(aimAngle) * speed;
+  let vy = Math.sin(aimAngle) * speed;
+  const dt = 0.032;
+
+  ctx.save();
+  ctx.setLineDash([3, 9]);
+  ctx.strokeStyle = 'rgba(255,220,150,0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  let pts = 0;
+  for (let i = 0; i < 44; i++){
+    vy += GRAVITY * dt;
+    x += vx * dt;
+    y += vy * dt;
+    if (y > GROUND) { y = GROUND; break; }
+    ctx.lineTo(x, y);
+    pts++;
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (pts > 3){
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, TAU);
+    ctx.strokeStyle = 'rgba(255,220,150,0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawParticles(){
+  for (const p of game.particles){
+    const a = Math.max(0, p.life / p.max);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * (0.4 + a * 0.6), 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPopups(){
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const p of game.popups){
+    const a = Math.min(1, p.life / 0.5);
+    ctx.globalAlpha = a;
+    ctx.font = '800 ' + p.size + 'px -apple-system,"PingFang SC",sans-serif';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(20,10,30,0.75)';
+    ctx.strokeText(p.text, p.x, p.y);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawChargeBar(){
+  if (!game.running) return;
+  const bw = 190, bh = 11;
+  const bx = 34, by = H - 40;
+
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  rr(bx, by, bw, bh, bh / 2); ctx.fill();
+
+  if (power > 0.01){
+    const g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    g.addColorStop(0, '#6ee7ff');
+    g.addColorStop(0.55, '#ffd45e');
+    g.addColorStop(1, '#ff5c7a');
+    ctx.fillStyle = g;
+    rr(bx, by, Math.max(bh, bw * power), bh, bh / 2); ctx.fill();
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  rr(bx, by, bw, bh, bh / 2); ctx.stroke();
+
+  ctx.font = '600 11px -apple-system,sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = 'rgba(200,215,245,0.55)';
+  ctx.fillText('力度', bx, by - 6);
+}
+
+function render(){
+  drawSky();
+  drawSun();
+  drawClouds();
+  drawMountains();
+  drawGround();
+  drawStuckArrows();
+  for (const t of game.targets) drawTarget(t);
+  drawArcher();
+  drawTrajectory();
+  for (const a of game.arrows) drawArrow(a);
+  drawParticles();
+  drawPopups();
+  drawChargeBar();
+}
+
+// ==================== 输入 ====================
+function toGame(clientX, clientY){
+  const r = cv.getBoundingClientRect();
+  return {
+    x: (clientX - r.left) / r.width * W,
+    y: (clientY - r.top) / r.height * H
+  };
+}
+
+function updateAim(p){
+  mouseX = p.x;
+  mouseY = p.y;
+  const lim = Math.PI * 0.44;
+  let ang = Math.atan2(p.y - bow.y, p.x - bow.x);
+  if (p.x < bow.x + 24){
+    ang = (p.y < bow.y) ? -lim : lim;
+  }
+  aimAngle = clamp(ang, -lim, lim);
+}
+
+cv.addEventListener('pointerdown', e => {
+  if (!game.running) return;
+  e.preventDefault();
+  initAudio();
+  charging = true;
+  power = 0;
+  updateAim(toGame(e.clientX, e.clientY));
+  try { cv.setPointerCapture(e.pointerId); } catch(err){}
+});
+
+cv.addEventListener('pointermove', e => {
+  if (!game.running) return;
+  if (charging || e.pointerType === 'mouse'){
+    updateAim(toGame(e.clientX, e.clientY));
+  }
+});
+
+cv.addEventListener('pointerup', e => {
+  if (charging && game.running) shoot();
+  charging = false;
+});
+
+cv.addEventListener('pointercancel', () => { charging = false; });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+window.addEventListener('keydown', e => {
+  if ((e.key === ' ' || e.key === 'Enter') && !game.running){
+    e.preventDefault();
+    initAudio();
+    startGame();
+  }
+});
+
+btnStart.addEventListener('click', () => { initAudio(); startGame(); });
+
+// ==================== 主循环 ====================
+let lastT = performance.now();
+function loop(now){
+  const dt = Math.min((now - lastT) / 1000, 0.05);
+  lastT = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ==================== 启动 ====================
+fit();
+window.addEventListener('resize', fit);
+window.addEventListener('orientationchange', () => setTimeout(fit, 120));
+
+showStart();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
