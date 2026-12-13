@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>影子特工 · 潜行拿下</title>
+<style>
+  html,body{margin:0;height:100%;background:#05070b;overflow:hidden;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif}
+  canvas{max-width:100vw;max-height:100vh;touch-action:none;box-shadow:0 0 80px rgba(0,0,0,.9)}
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="640"></canvas>
+<script>
+(() => {
+'use strict';
+
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+const W = 960, H = 640;
+
+const TIME_LIMIT = 120;
+const PR = 13;
+
+// ---------- 地图 ----------
+const walls = [
+  {x:0,y:0,w:W,h:18},
+  {x:0,y:0,w:18,h:H},
+  {x:W-18,y:0,w:18,h:H},
+  {x:0,y:H-18,w:W,h:18},
+];
+
+const obstacles = [
+  {x:150,y:120,w:150,h:60},
+  {x:400,y:90,w:160,h:60},
+  {x:660,y:120,w:150,h:60},
+  {x:150,y:300,w:170,h:70},
+  {x:640,y:300,w:170,h:70},
+  {x:370,y:430,w:220,h:60},
+];
+
+const exit = {x:810,y:540,w:110,h:70};
+
+// ---------- 守卫 ----------
+const guards = [
+  {
+    x:120,y:250, r:15, speed:70, angle:0, fov:Math.PI*0.42, range:250,
+    wp:1, waypoints:[{x:120,y:250},{x:480,y:250},{x:480,y:520},{x:120,y:520}]
+  },
+  {
+    x:840,y:250, r:15, speed:70, angle:Math.PI, fov:Math.PI*0.42, range:250,
+    wp:1, waypoints:[{x:840,y:250},{x:560,y:250},{x:560,y:520},{x:840,y:520}]
+  },
+  {
+    x:480,y:360, r:15, speed:62, angle:-Math.PI/2, fov:Math.PI*0.38, range:230,
+    wp:1, waypoints:[{x:480,y:360},{x:480,y:180},{x:300,y:180},{x:300,y:360},{x:660,y:360},{x:660,y:180},{x:480,y:180}]
+  }
+];
+
+// ---------- 目标 ----------
+const target = {
+  x:480, y:540, r:16, speed:55, angle:-Math.PI/2,
+  wp:1, waypoints:[{x:480,y:540},{x:260,y:540},{x:260,y:430},{x:700,y:430},{x:700,y:540},{x:480,y:540}],
+  flee:0, fov:Math.PI*0.6, range:150
+};
+
+// ---------- 状态 ----------
+let player, alert, smokeCd, smokes, timeLeft, state, overText, time;
+let floaters, particles;
+const keys = {};
+
+function reset(){
+  player = { x:480, y:120, r:PR, sneak:false, facing:-Math.PI/2 };
+  alert = 0;
+  smokeCd = 0;
+  smokes = [];
+  timeLeft = TIME_LIMIT;
+  state = 'playing';
+  overText = '';
+  time = 0;
+  floaters = [];
+  particles = [];
+
+  guards.forEach(g => {
+    g.x = g.waypoints[0].x; g.y = g.waypoints[0].y; g.wp = 1;
+    g.angle = Math.atan2(g.waypoints[1].y-g.y, g.waypoints[1].x-g.x);
+  });
+  target.x = target.waypoints[0].x;
+  target.y = target.waypoints[0].y;
+  target.wp = 1;
+  target.flee = 0;
+  target.angle = -Math.PI/2;
+}
+
+// ---------- 工具 ----------
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+function circleRect(cx,cy,r,rect){
+  const nx = clamp(cx, rect.x, rect.x+rect.w);
+  const ny = clamp(cy, rect.y, rect.y+rect.h);
+  const dx = cx-nx, dy = cy-ny;
+  return dx*dx + dy*dy <= r*r;
+}
+function collides(x,y,r){
+  for(const w of walls) if(circleRect(x,y,r,w)) return true;
+  for(const o of obstacles) if(circleRect(x,y,r,o)) return true;
+  return false;
+}
+function segRect(x1,y1,x2,y2,r){
+  let t0=0,t1=1;
+  const dx=x2-x1, dy=y2-y1;
+  const p=[-dx,dx,-dy,dy];
+  const q=[x1-r.x, r.x+r.w-x1, y1-r.y, r.y+r.h-y1];
+  for(let i=0;i<4;i++){
+    if(p[i]===0){ if(q[i]<0) return false; }
+    else {
+      const t=q[i]/p[i];
+      if(p[i]<0){ if(t>t1) return false; if(t>t0) t0=t; }
+      else      { if(t<t0) return false; if(t<t1) t1=t; }
+    }
+  }
+  return true;
+}
+function inSmoke(x,y){
+  for(const s of smokes){
+    if(Math.hypot(x-s.x, y-s.y) < s.r) return true;
+  }
+  return false;
+}
+function canSee(ex,ey,angle,fov,range,tx,ty){
+  const dx=tx-ex, dy=ty-ey;
+  const dist=Math.hypot(dx,dy);
+  if(dist>range) return false;
+  if(dist<1) return true;
+  let diff=Math.atan2(dy,dx)-angle;
+  while(diff>Math.PI) diff-=Math.PI*2;
+  while(diff<-Math.PI) diff+=Math.PI*2;
+  if(Math.abs(diff)>fov/2) return false;
+  for(const o of obstacles) if(segRect(ex,ey,tx,ty,o)) return false;
+  return true;
+}
+function angleLerp(a,b,t){
+  let d=b-a;
+  while(d>Math.PI) d-=Math.PI*2;
+  while(d<-Math.PI) d+=Math.PI*2;
+  return a+d*t;
+}
+function addFloater(x,y,text,color){
+  floaters.push({x,y,text,color,life:1,maxLife:1});
+}
+function addBurst(x,y,color,n=14,pow=160){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2;
+    const s=Math.random()*pow+40;
+    particles.push({
+      x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      life:0.6+Math.random()*0.5,maxLife:1.1,
+      r:1.5+Math.random()*3,color
+    });
+  }
+}
+
+// ---------- 输入 ----------
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if(k === 'e' && !e.repeat) tryTakeDown();
+  if(k === 'q' && !e.repeat) useSmoke();
+  if(k === 'r' && !e.repeat) reset();
+  if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// ---------- 玩法 ----------
+function useSmoke(){
+  if(state !== 'playing' || smokeCd > 0) return;
+  smokeCd = 8;
+  smokes.push({x:player.x, y:player.y, r:26, maxR:130, life:4.2, maxLife:4.2});
+  addFloater(player.x, player.y-24, '烟雾弹！', '#cfd8e3');
+}
+
+function tryTakeDown(){
+  if(state !== 'playing') return;
+  const d = Math.hypot(target.x-player.x, target.y-player.y);
+  if(d > 58) return;
+
+  // 是否在目标背后
+  const tx = Math.cos(target.angle), ty = Math.sin(target.angle);
+  const px = player.x-target.x, py = player.y-target.y;
+  const dot = px*tx + py*ty;
+
+  if(dot < -6){
+    state = 'escape';
+    addBurst(target.x, target.y, '#9be36a', 36, 240);
+    addFloater(target.x, target.y-30, '目标已拿下！快撤离', '#9be36a');
+  } else {
+    addFloater(target.x, target.y-30, '要从背后接近！', '#ffd166');
+  }
+}
+
+function update(dt){
+  time += dt;
+  if(smokeCd > 0) smokeCd -= dt;
+
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.life-=dt; p.x+=p.vx*dt; p.y+=p.vy*dt;
+    p.vx*=0.96; p.vy*=0.96;
+    if(p.life<=0) particles.splice(i,1);
+  }
+  for(let i=floaters.length-1;i>=0;i--){
+    const f=floaters[i];
+    f.life-=dt; f.y-=40*dt;
+    if(f.life<=0) floaters.splice(i,1);
+  }
+  for(let i=smokes.length-1;i>=0;i--){
+    const s=smokes[i];
+    s.life-=dt;
+    s.r += (s.maxR-s.r)*dt*1.2;
+    if(s.life<=0) smokes.splice(i,1);
+  }
+
+  if(state === 'win' || state === 'fail') return;
+
+  timeLeft -= dt;
+  if(timeLeft <= 0){
+    state='fail';
+    overText='时间到了，安保封锁了整栋楼。';
+    return;
+  }
+
+  // 玩家移动
+  player.sneak = !!keys['shift'];
+  const spd = player.sneak ? 100 : 205;
+  let dx=0, dy=0;
+  if(keys['w']||keys['arrowup']) dy--;
+  if(keys['s']||keys['arrowdown']) dy++;
+  if(keys['a']||keys['arrowleft']) dx--;
+  if(keys['d']||keys['arrowright']) dx++;
+  if(dx||dy){
+    const len=Math.hypot(dx,dy);
+    const nx=player.x+dx/len*spd*dt;
+    if(!collides(nx,player.y,player.r)) player.x=nx;
+    const ny=player.y+dy/len*spd*dt;
+    if(!collides(player.x,ny,player.r)) player.y=ny;
+    player.facing = Math.atan2(dy,dx);
+  }
+
+  const playerHidden = inSmoke(player.x, player.y);
+
+  // 守卫巡逻
+  for(const g of guards){
+    const tgt = g.waypoints[g.wp];
+    const gx=tgt.x-g.x, gy=tgt.y-g.y;
+    const gd=Math.hypot(gx,gy);
+    if(gd < 4) g.wp = (g.wp+1)%g.waypoints.length;
+    else {
+      g.x += gx/gd*g.speed*dt;
+      g.y += gy/gd*g.speed*dt;
+      g.angle = angleLerp(g.angle, Math.atan2(gy,gx), Math.min(1,dt*7));
+    }
+  }
+
+  // 目标移动
+  if(target.flee > 0){
+    target.flee -= dt;
+    const ex = target.x-player.x, ey = target.y-player.y;
+    const ed = Math.hypot(ex,ey)||1;
+    const nx = target.x + ex/ed*target.speed*1.9*dt;
+    const ny = target.y + ey/ed*target.speed*1.9*dt;
+    if(!collides(nx,target.y,target.r)) target.x=nx;
+    if(!collides(target.x,ny,target.r)) target.y=ny;
+    target.angle = Math.atan2(ey,ex);
+    target.x = clamp(target.x, 30, W-30);
+    target.y = clamp(target.y, 30, H-30);
+  } else {
+    const tgt = target.waypoints[target.wp];
+    const tx=tgt.x-target.x, ty=tgt.y-target.y;
+    const td=Math.hypot(tx,ty);
+    if(td < 4) target.wp = (target.wp+1)%target.waypoints.length;
+    else {
+      target.x += tx/td*target.speed*dt;
+      target.y += ty/td*target.speed*dt;
+      target.angle = angleLerp(target.angle, Math.atan2(ty,tx), Math.min(1,dt*5));
+    }
+  }
+
+  // 目标发现玩家 -> 逃跑 + 涨警戒
+  if(!playerHidden && target.flee<=0 &&
+     canSee(target.x,target.y,target.angle,target.fov,target.range,player.x,player.y)){
+    target.flee = 3.2;
+    alert += 22*dt;
+    addFloater(target.x, target.y-28, '目标警觉！', '#ff8a80');
+  }
+
+  // 守卫视野
+  let seen = false;
+  if(!playerHidden){
+    for(const g of guards){
+      if(canSee(g.x,g.y,g.angle,g.fov,g.range,player.x,player.y)){ seen=true; break; }
+    }
+  }
+
+  if(seen) alert += (player.sneak ? 26 : 62)*dt;
+  else alert -= 38*dt;
+  alert = clamp(alert, 0, 100);
+
+  if(alert >= 100){
+    state='fail';
+    overText='警戒拉满，你被安保包围了。';
+    return;
+  }
+
+  // 撤离
+  if(state === 'escape' && circleRect(player.x,player.y,player.r,exit)){
+    state = 'win';
+    return;
+  }
+}
+
+// ---------- 绘制 ----------
+function drawRoom(){
+  ctx.fillStyle = '#0b0d12';
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#141822';
+  ctx.fillRect(18,18,W-36,H-36);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.025)';
+  ctx.lineWidth = 1;
+  for(let x=18;x<W-18;x+=64){
+    ctx.beginPath(); ctx.moveTo(x,18); ctx.lineTo(x,H-18); ctx.stroke();
+  }
+  for(let y=18;y<H-18;y+=64){
+    ctx.beginPath(); ctx.moveTo(18,y); ctx.lineTo(W-18,y); ctx.stroke();
+  }
+
+  for(const o of obstacles){
+    ctx.fillStyle = '#232838';
+    ctx.fillRect(o.x,o.y,o.w,o.h);
+    ctx.strokeStyle = 'rgba(120,170,255,0.22)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(o.x,o.y,o.w,o.h);
+  }
+
+  // 撤离点
+  const pulse = 0.10 + 0.06*Math.sin(time*4);
+  const active = state === 'escape';
+  ctx.fillStyle = active ? `rgba(80,255,150,${pulse+0.05})` : 'rgba(255,255,255,0.03)';
+  ctx.fillRect(exit.x,exit.y,exit.w,exit.h);
+  ctx.strokeStyle = active ? 'rgba(80,255,150,0.8)' : 'rgba(255,255,255,0.15)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([10,8]);
+  ctx.strokeRect(exit.x,exit.y,exit.w,exit.h);
+  ctx.setLineDash([]);
+  ctx.fillStyle = active ? 'rgba(120,255,180,0.95)' : 'rgba(255,255,255,0.25)';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('撤离点', exit.x+exit.w/2, exit.y+exit.h/2+5);
+}
+
+function drawCone(x,y,angle,fov,range,color){
+  const grd = ctx.createRadialGradient(x,y,0,x,y,range);
+  grd.addColorStop(0, color.replace('A','0.22'));
+  grd.addColorStop(1, color.replace('A','0'));
+  ctx.beginPath();
+  ctx.moveTo(x,y);
+  ctx.arc(x,y,range,angle-fov/2,angle+fov/2);
+  ctx.closePath();
+  ctx.fillStyle = grd;
+  ctx.fill();
+  ctx.strokeStyle = color.replace('A','0.28');
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function drawSmokes(){
+  for(const s of smokes){
+    const a = Math.max(0, s.life/s.maxLife);
+    const grd = ctx.createRadialGradient(s.x,s.y,0,s.x,s.y,s.r);
+    grd.addColorStop(0, `rgba(200,210,225,${0.45*a})`);
+    grd.addColorStop(0.7, `rgba(160,175,195,${0.22*a})`);
+    grd.addColorStop(1, 'rgba(150,165,185,0)');
+    ctx.beginPath();
+    ctx.arc(s.x,s.y,s.r,0,Math.PI*2);
+    ctx.fillStyle = grd;
+    ctx.fill();
+  }
+}
+
+function drawTarget(){
+  const taken = state !== 'playing';
+  // 朝向
+  ctx.beginPath();
+  ctx.moveTo(target.x,target.y);
+  ctx.lineTo(target.x+Math.cos(target.angle)*26, target.y+Math.sin(target.angle)*26);
+  ctx.strokeStyle = 'rgba(255,210,120,0.75)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(target.x,target.y,target.r,0,Math.PI*2);
+  ctx.fillStyle = taken ? '#4a4f5c' : (target.flee>0 ? '#ff9500' : '#e0b34c');
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#1a1205';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(taken ? '已拿下' : '目标', target.x, target.y+4);
+
+  // 背后提示
+  if(state === 'playing'){
+    const d = Math.hypot(target.x-player.x, target.y-player.y);
+    if(d < 90){
+      const tx = Math.cos(target.angle), ty = Math.sin(target.angle);
+      const dot = (player.x-target.x)*tx + (player.y-target.y)*ty;
+      if(d < 58 && dot < -6){
+        ctx.fillStyle = '#9be36a';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText('按 E 拿下', target.x, target.y-32);
+      } else if(d < 58){
+        ctx.fillStyle = '#ffd166';
+        ctx.font = 'bold 15px sans-serif';
+        ctx.fillText('绕到背后', target.x, target.y-32);
+      }
+    }
+  }
+}
+
+function drawGuards(){
+  for(const g of guards){
+    ctx.beginPath();
+    ctx.arc(g.x,g.y,g.r,0,Math.PI*2);
+    ctx.fillStyle = '#d05a5a';
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(g.x,g.y);
+    ctx.lineTo(g.x+Math.cos(g.angle)*24, g.y+Math.sin(g.angle)*24);
+    ctx.strokeStyle = 'rgba(255,220,120,0.9)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('守卫', g.x, g.y+3.5);
+  }
+}
+
+function drawPlayer(){
+  ctx.beginPath();
+  ctx.arc(player.x,player.y,player.r+5,0,Math.PI*2);
+  ctx.fillStyle = 'rgba(90,255,160,0.10)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(player.x,player.y,player.r,0,Math.PI*2);
+  ctx.fillStyle = player.sneak ? '#3a8f6a' : '#5aff9b';
+  ctx.fill();
+  ctx.strokeStyle = '#08210f';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#06200f';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(player.sneak ? '潜' : '特', player.x, player.y+3.5);
+}
+
+function drawEffects(){
+  for(const p of particles){
+    ctx.globalAlpha = Math.max(0, p.life/p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  for(const f of floaters){
+    ctx.globalAlpha = Math.max(0, f.life/f.maxLife);
+    ctx.fillStyle = f.color;
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD(){
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(18,18,W-36,56);
+
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 17px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`⏱ ${Math.ceil(timeLeft)}s`, 36, 52);
+
+  ctx.fillStyle = state === 'escape' ? '#9be36a' : '#9aa4b2';
+  ctx.fillText(state === 'escape' ? '目标已拿下 · 前往撤离点' : '目标：绕到背后按 E 拿下', 140, 52);
+
+  // 警戒条
+  const bx=520, by=34, bw=300, bh=22;
+  ctx.fillStyle='rgba(255,255,255,0.08)';
+  ctx.fillRect(bx,by,bw,bh);
+  const ac = alert>70 ? '#ff3b30' : alert>40 ? '#ff9500' : '#ffd60a';
+  ctx.fillStyle=ac;
+  ctx.fillRect(bx,by,bw*alert/100,bh);
+  ctx.strokeStyle='rgba(255,255,255,0.3)';
+  ctx.lineWidth=1.5;
+  ctx.strokeRect(bx,by,bw,bh);
+  ctx.fillStyle='#fff';
+  ctx.font='bold 12px sans-serif';
+  ctx.textAlign='center';
+  ctx.fillText('警戒', bx+bw/2, by+16);
+
+  // 烟雾冷却
+  const sx=520, sy=66, sw=140, sh=8;
+  ctx.fillStyle='rgba(255,255,255,0.1)';
+  ctx.fillRect(sx,sy,sw,sh);
+  const ready = smokeCd <= 0;
+  ctx.fillStyle = ready ? '#7fd8ff' : '#4a5a6a';
+  ctx.fillRect(sx,sy,sw*(ready?1:1-smokeCd/8),sh);
+  ctx.fillStyle='rgba(255,255,255,0.6)';
+  ctx.font='11px sans-serif';
+  ctx.textAlign='left';
+  ctx.fillText(ready ? 'Q 烟雾弹 就绪' : 'Q 烟雾弹 冷却中', sx+sw+10, sy+8);
+
+  // 底部提示
+  ctx.textAlign='center';
+  ctx.font='14px sans-serif';
+  ctx.fillStyle='rgba(255,255,255,0.45)';
+  ctx.fillText('WASD 移动 · Shift 潜行 · E 拿下目标 · Q 烟雾弹 · R 重开', W/2, H-28);
+
+  if(alert > 0){
+    const a = alert/100 * 0.35 * (0.75+0.25*Math.sin(time*9));
+    const g = ctx.createRadialGradient(W/2,H/2,H*0.3,W/2,H/2,H*0.8);
+    g.addColorStop(0,'rgba(255,0,0,0)');
+    g.addColorStop(1,`rgba(255,20,20,${a})`);
+    ctx.fillStyle=g;
+    ctx.fillRect(0,0,W,H);
+  }
+
+  if(state === 'win' || state === 'fail'){
+    ctx.fillStyle='rgba(0,0,0,0.8)';
+    ctx.fillRect(0,0,W,H);
+    ctx.textAlign='center';
+    ctx.fillStyle = state==='win' ? '#9be36a' : '#ff6b6b';
+    ctx.font='bold 54px sans-serif';
+    ctx.fillText(state==='win' ? '成功撤离！' : '任务失败', W/2, H/2-60);
+
+    ctx.fillStyle='#ddd';
+    ctx.font='20px sans-serif';
+    ctx.fillText(state==='win' ? '目标已拿下，你消失在夜色中。' : overText, W/2, H/2);
+
+    ctx.fillStyle='rgba(255,255,255,0.6)';
+    ctx.font='18px sans-serif';
+    ctx.fillText('按 R 重新开始', W/2, H/2+70);
+  }
+}
+
+function draw(){
+  drawRoom();
+
+  for(const g of guards) drawCone(g.x,g.y,g.angle,g.fov,g.range,'rgba(255,190,60,A)');
+  if(state==='playing') drawCone(target.x,target.y,target.angle,target.fov,target.range,'rgba(255,120,120,A)');
+
+  drawTarget();
+  drawGuards();
+  drawSmokes();
+  drawPlayer();
+  drawEffects();
+  drawHUD();
+}
+
+// ---------- 主循环 ----------
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now-last)/1000, 0.05);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+reset();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
