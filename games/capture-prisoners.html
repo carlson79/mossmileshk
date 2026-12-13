@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>缉捕令 · 抓犯人进地牢</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0e14;display:flex;
+    align-items:center;justify-content:center;overflow:hidden;
+    font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+  canvas{border-radius:12px;box-shadow:0 10px 60px #000a;display:block}
+</style>
+</head>
+<body>
+<canvas id="c" width="880" height="620"></canvas>
+<script>
+(() => {
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+
+const FONT = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+const JAIL = { x: 24, y: 80, w: 160, h: 150 };
+const COLS = 5, ROWS = 4;
+const CATCH_RANGE = 52;
+
+const player = { x: W/2, y: H/2, r: 14, speed: 3.4, carrying: null };
+let prisoners = [], jailed = [], keys = {};
+let score = 0, level = 1, target = 4, caughtThisLevel = 0;
+let timeLeft = 0, state = 'ready';
+
+const rnd   = (a,b) => a + Math.random()*(b-a);
+const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
+
+/* ---------- 地牢格子 ---------- */
+function jailSlot(i){
+  const cw = JAIL.w/COLS, ch = JAIL.h/ROWS;
+  return {
+    x: JAIL.x + cw * ((i % COLS) + 0.5),
+    y: JAIL.y + ch * (Math.floor(i/COLS) % ROWS + 0.5)
+  };
+}
+
+/* ---------- 生成犯人 ---------- */
+function spawnPrisoner(){
+  let x, y, t = 0;
+  do {
+    x = rnd(JAIL.x + JAIL.w + 60, W - 40);
+    y = rnd(60, H - 40);
+    t++;
+  } while (Math.hypot(x - player.x, y - player.y) < 200 && t < 60);
+
+  prisoners.push({
+    x, y, r: 12,
+    speed: 1.3 + Math.random()*0.5 + level*0.1,
+    wob: Math.random()*6.28
+  });
+}
+
+/* ---------- 关卡 ---------- */
+function startLevel(){
+  prisoners = [];
+  player.carrying = null;
+  player.x = W/2; player.y = H/2;
+  target = 3 + level;
+  caughtThisLevel = 0;
+  timeLeft = 55 + level*3;
+  for (let i = 0; i < 4 + level; i++) spawnPrisoner();
+  state = 'playing';
+}
+function startGame(){
+  score = 0; level = 1; jailed = [];
+  startLevel();
+}
+
+/* ---------- 抓捕 ---------- */
+function tryCatch(){
+  if (state !== 'playing'){ startGame(); return; }
+  if (player.carrying) return;
+
+  let best = null, bd = Infinity;
+  for (const p of prisoners){
+    const d = Math.hypot(p.x - player.x, p.y - player.y);
+    if (d < CATCH_RANGE && d < bd){ bd = d; best = p; }
+  }
+  if (best){
+    prisoners = prisoners.filter(p => p !== best);
+    player.carrying = best;
+  }
+}
+
+/* ---------- 输入 ---------- */
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+  keys[k] = true;
+  if (k === ' ') tryCatch();
+  if ((k === 'enter' || k === 'r') && state !== 'playing') startGame();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+/* ---------- 逻辑更新 ---------- */
+function update(dt){
+  timeLeft -= dt/60;
+  if (timeLeft <= 0){ timeLeft = 0; state = 'over'; return; }
+
+  /* 玩家移动 */
+  let dx = 0, dy = 0;
+  if (keys['a'] || keys['arrowleft'])  dx--;
+  if (keys['d'] || keys['arrowright']) dx++;
+  if (keys['w'] || keys['arrowup'])    dy--;
+  if (keys['s'] || keys['arrowdown'])  dy++;
+  if (dx || dy){ const l = Math.hypot(dx,dy); dx/=l; dy/=l; }
+
+  const spd = player.speed * (player.carrying ? 0.6 : 1);
+  player.x = clamp(player.x + dx*spd*dt, player.r, W - player.r);
+  player.y = clamp(player.y + dy*spd*dt, player.r, H - player.r);
+
+  /* 犯人 AI */
+  for (const p of prisoners){
+    const d = Math.hypot(p.x - player.x, p.y - player.y) || 1;
+    let vx, vy;
+    if (d < 240){                       // 看到玩家 → 逃跑
+      vx = (p.x - player.x)/d;
+      vy = (p.y - player.y)/d;
+      p.wob += 0.12*dt;
+      vx += Math.cos(p.wob)*0.45;       // 加点拐弯，别直线送死
+      vy += Math.sin(p.wob)*0.45;
+    } else {                            // 闲逛
+      p.wob += 0.02*dt;
+      vx = Math.cos(p.wob);
+      vy = Math.sin(p.wob*0.7);
+    }
+    const l = Math.hypot(vx,vy) || 1;
+    p.x = clamp(p.x + vx/l*p.speed*dt, p.r+6, W - p.r - 6);
+    p.y = clamp(p.y + vy/l*p.speed*dt, p.r+6, H - p.r - 6);
+  }
+
+  /* 押送 & 关押 */
+  if (player.carrying){
+    player.carrying.x = player.x + 22;
+    player.carrying.y = player.y + 4;
+
+    const inJail =
+      player.x > JAIL.x - 14 && player.x < JAIL.x + JAIL.w + 14 &&
+      player.y > JAIL.y - 14 && player.y < JAIL.y + JAIL.h + 14;
+
+    if (inJail){
+      jailed.push(player.carrying);
+      player.carrying = null;
+      score += 100;
+      caughtThisLevel++;
+      if (caughtThisLevel >= target){
+        level++;
+        startLevel();
+      }
+    }
+  }
+}
+
+/* ---------- 绘制 ---------- */
+function drawPrisoner(x, y, r, dim){
+  ctx.save();
+  ctx.translate(x, y);
+
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2);
+  ctx.fillStyle = dim ? '#a8762f' : '#e8963c';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#8a5316';
+  ctx.stroke();
+
+  // 囚服条纹
+  ctx.strokeStyle = 'rgba(255,245,220,.85)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-r*0.8, -r*0.25); ctx.lineTo(r*0.8, -r*0.25); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-r*0.65, r*0.35); ctx.lineTo(r*0.65, r*0.35); ctx.stroke();
+
+  // 眼睛
+  ctx.fillStyle = '#2a1a08';
+  ctx.beginPath(); ctx.arc(-r*0.3, -r*0.55, r*0.13, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc( r*0.3, -r*0.55, r*0.13, 0, 7); ctx.fill();
+
+  ctx.restore();
+}
+
+function drawPlayer(){
+  const { x, y, r } = player;
+
+  // 可抓捕提示圈
+  if (!player.carrying){
+    const near = prisoners.some(p => Math.hypot(p.x - x, p.y - y) < CATCH_RANGE);
+    if (near){
+      ctx.beginPath(); ctx.arc(x, y, CATCH_RANGE, 0, 7);
+      ctx.strokeStyle = 'rgba(90,200,255,.45)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6,6]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
+  ctx.fillStyle = '#3b82f6'; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#93c5fd'; ctx.stroke();
+
+  // 警帽
+  ctx.beginPath(); ctx.arc(x, y - r*0.3, r*0.72, Math.PI, 0);
+  ctx.fillStyle = '#1e3a8a'; ctx.fill();
+
+  // 朝向小点
+  ctx.beginPath(); ctx.arc(x, y + r*0.35, r*0.18, 0, 7);
+  ctx.fillStyle = '#dbeafe'; ctx.fill();
+}
+
+function drawHUD(){
+  ctx.font = `bold 18px ${FONT}`;
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = '#8ab4f8';
+  ctx.fillText(`第 ${level} 关`, 24, 40);
+
+  ctx.fillStyle = '#e8eefc';
+  ctx.fillText(`已抓 ${caughtThisLevel} / ${target}`, 130, 40);
+
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(`得分 ${score}`, 320, 40);
+
+  ctx.fillStyle = timeLeft < 10 ? '#ff6b6b' : '#7ee0a0';
+  ctx.fillText(`时间 ${Math.ceil(timeLeft)}s`, 480, 40);
+
+  ctx.fillStyle = '#c8a2ff';
+  ctx.fillText(`地牢 ${jailed.length} 人`, 650, 40);
+}
+
+function drawOverlay(){
+  ctx.fillStyle = 'rgba(8,11,18,.82)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+
+  if (state === 'ready'){
+    ctx.fillStyle = '#e8eefc'; ctx.font = `bold 46px ${FONT}`;
+    ctx.fillText('缉 捕 令', W/2, H/2 - 90);
+
+    ctx.fillStyle = '#9fb0cc'; ctx.font = `17px ${FONT}`;
+    ctx.fillText('WASD / 方向键  移动', W/2, H/2 - 20);
+    ctx.fillText('靠近犯人后按  空格  抓捕', W/2, H/2 + 12);
+    ctx.fillText('把犯人押回左上角的地牢，完成关押', W/2, H/2 + 44);
+
+    ctx.fillStyle = '#5ac8ff'; ctx.font = `bold 20px ${FONT}`;
+    ctx.fillText('按 空格 开始', W/2, H/2 + 120);
+  } else {
+    ctx.fillStyle = '#ff6b6b'; ctx.font = `bold 42px ${FONT}`;
+    ctx.fillText('时 间 到！', W/2, H/2 - 60);
+
+    ctx.fillStyle = '#e8eefc'; ctx.font = `bold 24px ${FONT}`;
+    ctx.fillText(`得分 ${score} · 关押 ${jailed.length} 人 · 到达第 ${level} 关`, W/2, H/2 + 10);
+
+    ctx.fillStyle = '#9fb0cc'; ctx.font = `17px ${FONT}`;
+    ctx.fillText('按 空格 重新开始', W/2, H/2 + 80);
+  }
+  ctx.textAlign = 'left';
+}
+
+function draw(){
+  // 地板
+  ctx.fillStyle = '#141924'; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#1b2130'; ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 44){
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += 44){
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  // 地牢底
+  ctx.fillStyle = '#1e2433';
+  ctx.fillRect(JAIL.x, JAIL.y, JAIL.w, JAIL.h);
+
+  // 已关押的犯人（只显示最后 20 个）
+  const shown = jailed.slice(-(COLS*ROWS));
+  shown.forEach((p, i) => {
+    const s = jailSlot(i);
+    drawPrisoner(s.x, s.y, 9, true);
+  });
+
+  // 铁栅栏
+  ctx.strokeStyle = '#3a4661'; ctx.lineWidth = 2;
+  for (let i = 1; i < COLS; i++){
+    const x = JAIL.x + JAIL.w/COLS*i;
+    ctx.beginPath(); ctx.moveTo(x, JAIL.y); ctx.lineTo(x, JAIL.y+JAIL.h); ctx.stroke();
+  }
+  for (let i = 1; i < ROWS; i++){
+    const y = JAIL.y + JAIL.h/ROWS*i;
+    ctx.beginPath(); ctx.moveTo(JAIL.x, y); ctx.lineTo(JAIL.x+JAIL.w, y); ctx.stroke();
+  }
+  ctx.strokeStyle = '#5b6b8f'; ctx.lineWidth = 3;
+  ctx.strokeRect(JAIL.x, JAIL.y, JAIL.w, JAIL.h);
+
+  ctx.fillStyle = '#5b6b8f'; ctx.font = `bold 13px ${FONT}`;
+  ctx.fillText('地牢 · 押到这里', JAIL.x + 2, JAIL.y - 10);
+
+  // 场上的犯人
+  for (const p of prisoners) drawPrisoner(p.x, p.y, p.r, false);
+
+  // 押送中
+  if (player.carrying){
+    ctx.strokeStyle = 'rgba(255,255,255,.45)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([3,4]);
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y);
+    ctx.lineTo(player.carrying.x, player.carrying.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    drawPrisoner(player.carrying.x, player.carrying.y, player.carrying.r, false);
+  }
+
+  drawPlayer();
+  drawHUD();
+  if (state !== 'playing') drawOverlay();
+}
+
+/* ---------- 主循环 ---------- */
+let last = performance.now();
+function loop(t){
+  let dt = (t - last) / 16.667;
+  last = t;
+  if (dt > 2.5) dt = 2.5;
+
+  if (state === 'playing') update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
