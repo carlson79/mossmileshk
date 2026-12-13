@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>商场大亨 · Mall Tycoon</title>
+<style>
+  html, body {
+    margin: 0; height: 100%;
+    background: #07050e;
+    display: flex; align-items: center; justify-content: center;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: min(97vw, 1100px);
+    aspect-ratio: 1000 / 640;
+    border-radius: 12px;
+    box-shadow: 0 0 80px rgba(90, 70, 200, .18), 0 0 0 1px rgba(255,255,255,.07);
+    cursor: pointer;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="1000" height="640"></canvas>
+<script>
+(() => {
+'use strict';
+
+/* ==================== 常量 ==================== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = 1000, H = 640;
+
+const CELL = 72;
+const COLS = 12, ROWS = 6;
+const GRID_W = COLS * CELL;
+const GRID_H = ROWS * CELL;
+const GRID_X = (W - GRID_W) / 2;
+const GRID_Y = 100;
+
+const FONT_STACK = 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+
+/* ==================== 建筑数据 ==================== */
+const BUILDINGS = [
+  { id:'toilet',  name:'洗手间', emoji:'🚻', cost:80,   income:0,  attract:0,  comfort:2, color:'#7fa8f0' },
+  { id:'rest',    name:'休息区', emoji:'🌳', cost:120,  income:0,  attract:1,  comfort:3, color:'#5fc98a' },
+  { id:'store',   name:'便利店', emoji:'🏪', cost:150,  income:8,  attract:5,  comfort:0, color:'#e8b93a' },
+  { id:'clothes', name:'服装店', emoji:'👕', cost:260,  income:15, attract:8,  comfort:0, color:'#e86a9a' },
+  { id:'burger',  name:'汉堡店', emoji:'🍔', cost:320,  income:18, attract:9,  comfort:0, color:'#f08a4b' },
+  { id:'cafe',    name:'咖啡厅', emoji:'☕', cost:380,  income:22, attract:11, comfort:1, color:'#c9a227' },
+  { id:'arcade',  name:'电玩城', emoji:'🎮', cost:600,  income:32, attract:16, comfort:0, color:'#8a6ee8' },
+  { id:'cinema',  name:'电影院', emoji:'🎬', cost:900,  income:48, attract:24, comfort:0, color:'#e05a5a' },
+];
+const BUILDING_MAP = Object.fromEntries(BUILDINGS.map(b => [b.id, b]));
+
+const BTN_W = 108, BTN_H = 72, BTN_GAP = 10;
+const BAR_Y = 552;
+const BAR_X = (W - (BUILDINGS.length * BTN_W + (BUILDINGS.length - 1) * BTN_GAP)) / 2;
+
+/* ==================== 工具 ==================== */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function formatMoney(n) {
+  return Math.floor(n).toLocaleString('en-US');
+}
+
+function cellKey(x, y) { return x + ',' + y; }
+
+function cellCenter(gx, gy) {
+  return {
+    x: GRID_X + gx * CELL + CELL / 2,
+    y: GRID_Y + gy * CELL + CELL / 2,
+  };
+}
+
+function shadeColor(hex, amt) {
+  const num = parseInt(hex.slice(1), 16);
+  let r = (num >> 16) + amt;
+  let g = ((num >> 8) & 0xff) + amt;
+  let b = (num & 0xff) + amt;
+  r = clamp(r, 0, 255); g = clamp(g, 0, 255); b = clamp(b, 0, 255);
+  return '#' + ((r << 16) | (g << 8) | b).toString(16).padStart(6, '0');
+}
+
+/* ==================== 状态 ==================== */
+const game = {
+  money: 800,
+  totalEarned: 0,
+  buildings: new Map(),
+  customers: [],
+  floaters: [],
+  sparks: [],
+  selectedType: null,
+  hoverCell: null,
+  spawnTimer: 0,
+  time: 0,
+  builtOnce: false,
+};
+
+/* ==================== 顾客 ==================== */
+class Customer {
+  constructor() {
+    const row = Math.floor(Math.random() * ROWS);
+    this.px = GRID_X - 24;
+    this.py = GRID_Y + row * CELL + CELL / 2;
+    this.gx = -1;
+    this.gy = row;
+    this.tx = this.px;
+    this.ty = this.py;
+    this.tgx = -1;
+    this.tgy = row;
+    this.state = 'walking';
+    this.satisfaction = 100;
+    this.walkSpeed = 85 + Math.random() * 45;
+    this.visited = new Set();
+    this.shopTimer = 0;
+    this.alpha = 0;
+    this.dead = false;
+    this.pickNextTarget(true);
+  }
+
+  startLeaving() {
+    if (this.state === 'leaving') return;
+    this.state = 'leaving';
+  }
+
+  moveTo(gx, gy) {
+    this.tgx = gx;
+    this.tgy = gy;
+    const c = cellCenter(gx, gy);
+    this.tx = c.x;
+    this.ty = c.y;
+    this.state = 'walking';
+  }
+
+  pickNextTarget(first) {
+    if (!first) {
+      if (this.satisfaction <= 5 || this.visited.size >= 7) {
+        this.startLeaving();
+        return;
+      }
+    }
+
+    const curKey = cellKey(this.gx, this.gy);
+    const shopKeys = [];
+    const comfortKeys = [];
+    for (const [k, b] of game.buildings) {
+      if (k === curKey) continue;
+      if (b.def.income > 0) shopKeys.push(k);
+      else if (b.def.comfort > 0) comfortKeys.push(k);
+    }
+
+    let picked = null;
+    if (shopKeys.length > 0 && Math.random() < 0.82) {
+      picked = shopKeys[Math.floor(Math.random() * shopKeys.length)];
+    } else if (comfortKeys.length > 0 && Math.random() < 0.55) {
+      picked = comfortKeys[Math.floor(Math.random() * comfortKeys.length)];
+    } else if (shopKeys.length > 0) {
+      picked = shopKeys[Math.floor(Math.random() * shopKeys.length)];
+    }
+
+    if (picked) {
+      const p = picked.split(',');
+      this.moveTo(+p[0], +p[1]);
+      return;
+    }
+
+    // 随机游走
+    let nx, ny;
+    if (first) {
+      nx = Math.floor(Math.random() * COLS);
+      ny = Math.floor(Math.random() * ROWS);
+    } else {
+      const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+      const d = dirs[Math.floor(Math.random() * 4)];
+      nx = this.gx + d[0];
+      ny = this.gy + d[1];
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) {
+        do {
+          nx = Math.floor(Math.random() * COLS);
+          ny = Math.floor(Math.random() * ROWS);
+        } while (nx === this.gx && ny === this.gy);
+      }
+    }
+    this.moveTo(nx, ny);
+  }
+
+  arrive() {
+    const key = cellKey(this.gx, this.gy);
+    const b = game.buildings.get(key);
+
+    if (b && b.def.income > 0 && !this.visited.has(key)) {
+      // 购物消费
+      this.state = 'shopping';
+      this.shopTimer = 0.8 + Math.random() * 0.6;
+      b.pulse = 1;
+
+      const gain = Math.round(b.def.income * b.level * (1.0 + (this.satisfaction / 100) * 0.6));
+      game.money += gain;
+      game.totalEarned += gain;
+
+      const c = cellCenter(this.gx, this.gy);
+      spawnFloater(c.x, c.y - 22, '+' + gain, '#ffd166');
+      spawnSparks(c.x, c.y, b.def.color, 6);
+
+      this.visited.add(key);
+      this.satisfaction = Math.max(0, this.satisfaction - 3);
+    } else if (b && b.def.comfort > 0 && !this.visited.has('c_' + key)) {
+      // 休息恢复
+      this.state = 'shopping';
+      this.shopTimer = 0.9;
+      this.satisfaction = Math.min(100, this.satisfaction + b.def.comfort * 7);
+      this.visited.add('c_' + key);
+      const c = cellCenter(this.gx, this.gy);
+      spawnFloater(c.x, c.y - 22, '+😊', '#7fe0a0');
+    } else {
+      this.pickNextTarget(false);
+    }
+  }
+
+  update(dt) {
+    this.alpha = Math.min(1, this.alpha + dt * 3.5);
+
+    if (this.state === 'leaving') {
+      this.px -= this.walkSpeed * 1.4 * dt;
+      if (this.px < GRID_X - 70) this.dead = true;
+      return;
+    }
+
+    // 满意度衰减（受休息设施影响）
+    let comfort = 0;
+    for (const b of game.buildings.values()) comfort += b.def.comfort * b.level;
+    const decay = Math.max(0.35, 3.5 - comfort * 0.35);
+    this.satisfaction -= decay * dt;
+
+    if (this.satisfaction <= 0) {
+      this.satisfaction = 0;
+      this.startLeaving();
+      return;
+    }
+
+    if (this.state === 'walking') {
+      const dx = this.tx - this.px;
+      const dy = this.ty - this.py;
+      const d = Math.hypot(dx, dy);
+      const step = this.walkSpeed * dt;
+
+      if (d <= step || d < 0.6) {
+        this.px = this.tx;
+        this.py = this.ty;
+        this.gx = this.tgx;
+        this.gy = this.tgy;
+        this.arrive();
+      } else {
+        this.px += (dx / d) * step;
+        this.py += (dy / d) * step;
+      }
+    } else if (this.state === 'shopping') {
+      this.shopTimer -= dt;
+      if (this.shopTimer <= 0) this.pickNextTarget(false);
+    }
+  }
+}
+
+/* ==================== 特效 ==================== */
+function spawnFloater(x, y, text, color) {
+  game.floaters.push({ x, y, text, color, life: 1.15, maxLife: 1.15, vy: -52 });
+}
+
+function spawnSparks(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 40 + Math.random() * 90;
+    game.sparks.push({
+      x, y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 30,
+      life: 0.5 + Math.random() * 0.3,
+      maxLife: 0.8,
+      color,
+      size: 2 + Math.random() * 3,
+    });
+  }
+}
+
+function updateEffects(dt) {
+  for (let i = game.floaters.length - 1; i >= 0; i--) {
+    const f = game.floaters[i];
+    f.life -= dt;
+    f.y += f.vy * dt;
+    f.vy *= 0.94;
+    if (f.life <= 0) game.floaters.splice(i, 1);
+  }
+  for (let i = game.sparks.length - 1; i >= 0; i--) {
+    const s = game.sparks[i];
+    s.life -= dt;
+    s.vy += 300 * dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.vx *= 0.94;
+    if (s.life <= 0) game.sparks.splice(i, 1);
+  }
+}
+
+/* ==================== 逻辑更新 ==================== */
+function updateSpawning(dt) {
+  let totalAttract = 0;
+  for (const b of game.buildings.values()) totalAttract += b.def.attract * b.level;
+
+  const maxCustomers = Math.floor(8 + totalAttract * 0.7);
+  const interval = Math.max(0.5, 2.2 - totalAttract * 0.02);
+
+  game.spawnTimer -= dt;
+  if (game.spawnTimer <= 0) {
+    if (game.buildings.size > 0 && game.customers.length < maxCustomers) {
+      game.customers.push(new Customer());
+    }
+    game.spawnTimer = interval;
+  }
+}
+
+function update(dt) {
+  game.time += dt;
+  updateSpawning(dt);
+
+  for (let i = game.customers.length - 1; i >= 0; i--) {
+    const c = game.customers[i];
+    c.update(dt);
+    if (c.dead) game.customers.splice(i, 1);
+  }
+
+  for (const b of game.buildings.values()) {
+    if (b.pulse > 0) b.pulse = Math.max(0, b.pulse - dt * 3);
+  }
+
+  updateEffects(dt);
+}
+
+/* ==================== 评级 ==================== */
+function getRating(earned) {
+  if (earned >= 30000) return { stars: 5, name: '传奇商场' };
+  if (earned >= 15000) return { stars: 4, name: '顶级商场' };
+  if (earned >= 6000)  return { stars: 3, name: '大型商场' };
+  if (earned >= 2000)  return { stars: 2, name: '中型商场' };
+  return { stars: 1, name: '小型商场' };
+}
+
+function getAvgSatisfaction() {
+  if (game.customers.length === 0) return 100;
+  let s = 0;
+  for (const c of game.customers) s += c.satisfaction;
+  return s / game.customers.length;
+}
+
+/* ==================== 绘制：背景与网格 ==================== */
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0d0a1a');
+  g.addColorStop(0.5, '#141026');
+  g.addColorStop(1, '#0a0714');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const rg = ctx.createRadialGradient(W / 2, GRID_Y + GRID_H / 2, 60, W / 2, GRID_Y + GRID_H / 2, 520);
+  rg.addColorStop(0, 'rgba(120, 90, 255, 0.08)');
+  rg.addColorStop(1, 'rgba(120, 90, 255, 0)');
+  ctx.fillStyle = rg;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawGrid() {
+  ctx.fillStyle = 'rgba(255,255,255,0.018)';
+  roundRect(GRID_X - 10, GRID_Y - 10, GRID_W + 20, GRID_H + 20, 18);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 1;
+  roundRect(GRID_X - 10, GRID_Y - 10, GRID_W + 20, GRID_H + 20, 18);
+  ctx.stroke();
+
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const px = GRID_X + x * CELL;
+      const py = GRID_Y + y * CELL;
+      ctx.fillStyle = ((x + y) % 2 === 0)
+        ? 'rgba(255,255,255,0.022)'
+        : 'rgba(255,255,255,0.010)';
+      roundRect(px + 2, py + 2, CELL - 4, CELL - 4, 8);
+      ctx.fill();
+    }
+  }
+}
+
+function drawHover() {
+  const hc = game.hoverCell;
+  if (!hc) return;
+
+  const px = GRID_X + hc.x * CELL;
+  const py = GRID_Y + hc.y * CELL;
+  const key = cellKey(hc.x, hc.y);
+  const existing = game.buildings.get(key);
+
+  if (existing) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 2;
+    roundRect(px + 2, py + 2, CELL - 4, CELL - 4, 8);
+    ctx.stroke();
+
+    // 升级提示
+    if (existing.level < 3) {
+      const cost = Math.round(existing.def.cost * 0.7 * existing.level);
+      const text = '升级 $' + cost;
+      ctx.font = 'bold 12px ' + FONT_STACK;
+      const tw = ctx.measureText(text).width;
+      const bx = px + CELL / 2 - tw / 2 - 8;
+      const by = py - 26;
+      ctx.fillStyle = 'rgba(10,8,20,0.85)';
+      roundRect(bx, by, tw + 16, 20, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,209,102,0.4)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#ffd166';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, px + CELL / 2, by + 10);
+    } else {
+      const text = '已满级';
+      ctx.font = 'bold 12px ' + FONT_STACK;
+      const tw = ctx.measureText(text).width;
+      const bx = px + CELL / 2 - tw / 2 - 8;
+      const by = py - 26;
+      ctx.fillStyle = 'rgba(10,8,20,0.85)';
+      roundRect(bx, by, tw + 16, 20, 6);
+      ctx.fill();
+      ctx.fillStyle = '#7fe0a0';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, px + CELL / 2, by + 10);
+    }
+    return;
+  }
+
+  if (game.selectedType) {
+    const def = BUILDING_MAP[game.selectedType];
+    const afford = game.money >= def.cost;
+    ctx.strokeStyle = afford ? 'rgba(94,231,184,0.85)' : 'rgba(255,90,90,0.8)';
+    ctx.lineWidth = 2.5;
+    roundRect(px + 2, py + 2, CELL - 4, CELL - 4, 8);
+    ctx.stroke();
+
+    if (afford) {
+      ctx.globalAlpha = 0.25;
+      ctx.fillStyle = def.color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      ctx.globalAlpha = 0.35;
+      ctx.font = '26px ' + FONT_STACK;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(def.emoji, px + CELL / 2, py + CELL / 2);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+/* ==================== 绘制：建筑 ==================== */
+function drawBuildings() {
+  for (const b of game.buildings.values()) {
+    const px = GRID_X + b.x * CELL;
+    const py = GRID_Y + b.y * CELL;
+    const pulse = b.pulse || 0;
+    const breathe = Math.sin(game.time * 1.6 + b.x * 0.7 + b.y * 1.3) * 0.012;
+    const scale = 1 + pulse * 0.07 + breathe;
+
+    ctx.save();
+    ctx.translate(px + CELL / 2, py + CELL / 2);
+    ctx.scale(scale, scale);
+    ctx.translate(-CELL / 2, -CELL / 2);
+
+    // 投影
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    roundRect(4, 6, CELL - 8, CELL - 8, 10);
+    ctx.fill();
+
+    // 主体
+    const grad = ctx.createLinearGradient(0, 0, 0, CELL);
+    grad.addColorStop(0, shadeColor(b.def.color, 18));
+    grad.addColorStop(1, shadeColor(b.def.color, -34));
+    ctx.fillStyle = grad;
+    roundRect(4, 3, CELL - 8, CELL - 8, 10);
+    ctx.fill();
+
+    // 高光
+    ctx.globalAlpha = 0.22 + pulse * 0.4;
+    ctx.fillStyle = '#ffffff';
+    roundRect(8, 7, CELL - 16, (CELL - 8) * 0.32, 6);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // 图标
+    ctx.font = '30px ' + FONT_STACK;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(b.def.emoji, CELL / 2, CELL / 2 - 3);
+
+    // 等级
+    if (b.level > 1) {
+      ctx.font = 'bold 11px ' + FONT_STACK;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      roundRect(CELL / 2 - 18, CELL - 21, 36, 15, 7);
+      ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('Lv.' + b.level, CELL / 2, CELL - 13);
+    }
+
+    ctx.restore();
+  }
+}
+
+/* ==================== 绘制：顾客 ==================== */
+function drawCustomers() {
+  for (const c of game.customers) {
+    ctx.globalAlpha = c.alpha;
+
+    // 影子
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(c.px, c.py + 8, 7, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 颜色随满意度变化：红 → 黄 → 绿
+    const s = c.satisfaction / 100;
+    const hue = 8 + s * 122;
+    const color = `hsl(${hue}, 78%, 62%)`;
+
+    // 身体
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(c.px, c.py, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 高光
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.arc(c.px - 2, c.py - 2.5, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 购物指示
+    if (c.state === 'shopping') {
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.beginPath();
+      ctx.arc(c.px, c.py - 14, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* ==================== 绘制：特效 ==================== */
+function drawSparks() {
+  if (game.sparks.length === 0) return;
+  ctx.globalCompositeOperation = 'lighter';
+  for (const s of game.sparks) {
+    const a = s.life / s.maxLife;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = s.color;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.size * a, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawFloaters() {
+  if (game.floaters.length === 0) return;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const f of game.floaters) {
+    const a = Math.min(1, (f.life / f.maxLife) * 2);
+    ctx.globalAlpha = a;
+    ctx.font = 'bold 17px ' + FONT_STACK;
+    ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+    ctx.lineWidth = 3;
+    ctx.strokeText(f.text, f.x, f.y);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ==================== 绘制：顶栏 ==================== */
+function drawTopBar() {
+  ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  roundRect(24, 16, W - 48, 68, 14);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+
+  // 资金
+  ctx.textAlign = 'left';
+  ctx.font = '24px ' + FONT_STACK;
+  ctx.fillText('💰', 52, 50);
+  ctx.font = 'bold 26px ' + FONT_STACK;
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(formatMoney(game.money), 88, 51);
+
+  // 顾客
+  ctx.font = '23px ' + FONT_STACK;
+  ctx.fillStyle = '#fff';
+  ctx.fillText('👥', 300, 50);
+  ctx.font = 'bold 23px ' + FONT_STACK;
+  ctx.fillStyle = '#9fd8ff';
+  ctx.fillText(game.customers.length + ' 人', 336, 51);
+
+  // 满意度
+  ctx.font = '23px ' + FONT_STACK;
+  ctx.fillStyle = '#fff';
+  ctx.fillText('😊', 500, 50);
+  const avg = getAvgSatisfaction();
+  ctx.font = 'bold 23px ' + FONT_STACK;
+  ctx.fillStyle = avg > 60 ? '#7fe0a0' : avg > 30 ? '#ffd166' : '#ff7b7b';
+  const satText = game.customers.length > 0 ? Math.round(avg) + '%' : '--';
+  ctx.fillText(satText, 536, 51);
+
+  // 评级
+  const rating = getRating(game.totalEarned);
+  ctx.textAlign = 'right';
+  ctx.font = '19px ' + FONT_STACK;
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('⭐'.repeat(rating.stars) + '☆'.repeat(5 - rating.stars), W - 52, 42);
+
+  ctx.font = 'bold 12px ' + FONT_STACK;
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.fillText(rating.name, W - 52, 62);
+}
+
+/* ==================== 绘制：底栏 ==================== */
+function drawBuildBar() {
+  for (let i = 0; i < BUILDINGS.length; i++) {
+    const def = BUILDINGS[i];
+    const bx = BAR_X + i * (BTN_W + BTN_GAP);
+    const by = BAR_Y;
+    const selected = game.selectedType === def.id;
+    const afford = game.money >= def.cost;
+
+    // 背景
+    ctx.fillStyle = selected ? 'rgba(94,231,184,0.14)' : 'rgba(255,255,255,0.035)';
+    roundRect(bx, by, BTN_W, BTN_H, 10);
+    ctx.fill();
+
+    // 边框
+    ctx.strokeStyle = selected ? 'rgba(94,231,184,0.75)' : 'rgba(255,255,255,0.07)';
+    ctx.lineWidth = selected ? 2 : 1;
+    roundRect(bx, by, BTN_W, BTN_H, 10);
+    ctx.stroke();
+
+    // 选中指示
+    if (selected) {
+      ctx.fillStyle = '#5ee7b8';
+      ctx.beginPath();
+      ctx.moveTo(bx + BTN_W / 2 - 5, by - 6);
+      ctx.lineTo(bx + BTN_W / 2 + 5, by - 6);
+      ctx.lineTo(bx + BTN_W / 2, by);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // 图标
+    ctx.globalAlpha = afford ? 1 : 0.3;
+    ctx.font = '26px ' + FONT_STACK;
+    ctx.fillText(def.emoji, bx + BTN_W / 2, by + 25);
+
+    // 名字
+    ctx.font = 'bold 13px ' + FONT_STACK;
+    ctx.fillStyle = afford ? '#e8e4f5' : '#6a6480';
+    ctx.fillText(def.name, bx + BTN_W / 2, by + 46);
+
+    // 价格
+    ctx.font = 'bold 12px ' + FONT_STACK;
+    ctx.fillStyle = afford ? '#ffd166' : '#7a5a3a';
+    ctx.fillText('$' + def.cost, bx + BTN_W / 2, by + 62);
+
+    ctx.globalAlpha = 1;
+  }
+
+  // 快捷键提示
+  ctx.font = '11px ' + FONT_STACK;
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('数字键 1-8 快速选择 · 右键拆除建筑 · 点击建筑升级', W / 2, BAR_Y - 14);
+}
+
+/* ==================== 绘制：新手提示 ==================== */
+function drawHint() {
+  if (game.builtOnce) return;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 20px ' + FONT_STACK;
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.fillText('选择下方店铺，点击空地建造', W / 2, GRID_Y + GRID_H / 2 - 24);
+  ctx.font = '14px ' + FONT_STACK;
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.fillText('先建一家便利店开始营业吧', W / 2, GRID_Y + GRID_H / 2 + 10);
+}
+
+/* ==================== 渲染 ==================== */
+function render() {
+  drawBackground();
+  drawGrid();
+  drawHover();
+  drawBuildings();
+  drawCustomers();
+  drawSparks();
+  drawFloaters();
+  drawTopBar();
+  drawBuildBar();
+  drawHint();
+}
+
+/* ==================== 交互 ==================== */
+function getMousePos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left) * (W / rect.width),
+    y: (e.clientY - rect.top) * (H / rect.height),
+  };
+}
+
+function getCellAt(mx, my) {
+  if (mx < GRID_X || mx >= GRID_X + GRID_W) return null;
+  if (my < GRID_Y || my >= GRID_Y + GRID_H) return null;
+  return {
+    x: Math.floor((mx - GRID_X) / CELL),
+    y: Math.floor((my - GRID_Y) / CELL),
+  };
+}
+
+function build(type, gx, gy) {
+  const def = BUILDING_MAP[type];
+  if (!def) return;
+  if (game.money < def.cost) {
+    spawnFloater(cellCenter(gx, gy).x, cellCenter(gx, gy).y - 20, '资金不足', '#ff7b7b');
+    return;
+  }
+  const key = cellKey(gx, gy);
+  if (game.buildings.has(key)) return;
+
+  game.money -= def.cost;
+  game.buildings.set(key, { def, type, x: gx, y: gy, level: 1, pulse: 1 });
+  game.builtOnce = true;
+  const c = cellCenter(gx, gy);
+  spawnSparks(c.x, c.y, def.color, 10);
+}
+
+function upgrade(b) {
+  if (b.level >= 3) return;
+  const cost = Math.round(b.def.cost * 0.7 * b.level);
+  const c = cellCenter(b.x, b.y);
+  if (game.money < cost) {
+    spawnFloater(c.x, c.y - 28, '资金不足', '#ff7b7b');
+    return;
+  }
+  game.money -= cost;
+  b.level++;
+  b.pulse = 1;
+  spawnFloater(c.x, c.y - 26, 'Lv.' + b.level, '#ffd166');
+  spawnSparks(c.x, c.y, '#ffd166', 12);
+}
+
+function demolish(b) {
+  const refund = Math.round(b.def.cost * 0.5 * b.level);
+  game.money += refund;
+  game.buildings.delete(cellKey(b.x, b.y));
+  const c = cellCenter(b.x, b.y);
+  spawnFloater(c.x, c.y - 22, '+' + refund, '#7fe0a0');
+  spawnSparks(c.x, c.y, '#ff7b7b', 10);
+}
+
+function handleClick(mx, my, isRight) {
+  // 底栏
+  if (!isRight) {
+    for (let i = 0; i < BUILDINGS.length; i++) {
+      const bx = BAR_X + i * (BTN_W + BTN_GAP);
+      if (mx >= bx && mx <= bx + BTN_W && my >= BAR_Y && my <= BAR_Y + BTN_H) {
+        const def = BUILDINGS[i];
+        game.selectedType = game.selectedType === def.id ? null : def.id;
+        return;
+      }
+    }
+  }
+
+  // 网格
+  const cell = getCellAt(mx, my);
+  if (!cell) return;
+
+  const key = cellKey(cell.x, cell.y);
+  const existing = game.buildings.get(key);
+
+  if (isRight) {
+    if (existing) demolish(existing);
+    return;
+  }
+
+  if (existing) {
+    upgrade(existing);
+    return;
+  }
+
+  if (game.selectedType) {
+    build(game.selectedType, cell.x, cell.y);
+  }
+}
+
+canvas.addEventListener('mousemove', e => {
+  const m = getMousePos(e);
+  game.hoverCell = getCellAt(m.x, m.y);
+});
+
+canvas.addEventListener('mouseleave', () => {
+  game.hoverCell = null;
+});
+
+canvas.addEventListener('click', e => {
+  const m = getMousePos(e);
+  handleClick(m.x, m.y, false);
+});
+
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const m = getMousePos(e);
+  handleClick(m.x, m.y, true);
+});
+
+window.addEventListener('keydown', e => {
+  const codes = ['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8'];
+  const idx = codes.indexOf(e.code);
+  if (idx >= 0 && idx < BUILDINGS.length) {
+    const id = BUILDINGS[idx].id;
+    game.selectedType = game.selectedType === id ? null : id;
+  }
+  if (e.code === 'Escape') game.selectedType = null;
+});
+
+/* ==================== 主循环 ==================== */
+let lastTime = performance.now();
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
