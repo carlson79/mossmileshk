@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Fart.io 原型</title>
+<style>
+  body{margin:0;background:#101418;overflow:hidden;font-family:sans-serif}
+  canvas{display:block}
+  #hud{position:fixed;top:12px;left:12px;color:#fff;font-size:16px;line-height:1.6}
+</style>
+</head>
+<body>
+<div id="hud">WASD 移动 · 空格放屁<br><span id="info"></span></div>
+<canvas id="game"></canvas>
+<script>
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+const info = document.getElementById('info');
+let W, H;
+function resize(){ W=cvs.width=innerWidth; H=cvs.height=innerHeight; }
+addEventListener('resize', resize); resize();
+
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.code === 'Space') { e.preventDefault(); fart(); }
+});
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+const player = { x: W/2, y: H/2, r: 18, speed: 260, gas: 100, score: 0 };
+const clouds = [];
+const enemies = [];
+const beans = [];
+
+for (let i=0;i<12;i++){
+  enemies.push({
+    x: Math.random()*W, y: Math.random()*H,
+    r: 18, speed: 90, breath: 100, stun: 0, dir: Math.random()*6.28
+  });
+}
+for (let i=0;i<40;i++){
+  beans.push({x: Math.random()*W, y: Math.random()*H, r: 6, type: Math.random()<0.2?'红薯':'豆'});
+}
+
+function fart(){
+  if (player.gas < 30) return;
+  player.gas -= 30;
+  clouds.push({
+    x: player.x, y: player.y,
+    r: 30, maxR: 95, life: 3.2, maxLife: 3.2
+  });
+}
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now-last)/1000, 0.033);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function update(dt){
+  let dx=0, dy=0;
+  if(keys['w']||keys['arrowup']) dy--;
+  if(keys['s']||keys['arrowdown']) dy++;
+  if(keys['a']||keys['arrowleft']) dx--;
+  if(keys['d']||keys['arrowright']) dx++;
+  const len = Math.hypot(dx,dy)||1;
+  player.x += dx/len * player.speed * dt;
+  player.y += dy/len * player.speed * dt;
+  player.x = Math.max(player.r, Math.min(W-player.r, player.x));
+  player.y = Math.max(player.r, Math.min(H-player.r, player.y));
+  player.gas = Math.min(100, player.gas + 8*dt);
+
+  // 吃豆
+  for(let i=beans.length-1;i>=0;i--){
+    const b=beans[i];
+    if(Math.hypot(player.x-b.x, player.y-b.y) < player.r+b.r){
+      player.gas = Math.min(100, player.gas + (b.type==='红薯'?30:12));
+      player.score += b.type==='红薯'?2:1;
+      beans.splice(i,1);
+      beans.push({x:Math.random()*W,y:Math.random()*H,r:6,type:Math.random()<0.2?'红薯':'豆'});
+    }
+  }
+
+  // 毒云更新
+  for(let i=clouds.length-1;i>=0;i--){
+    const c=clouds[i];
+    c.life -= dt;
+    c.r += (c.maxR-c.r)*dt*1.8;
+    if(c.life<=0) clouds.splice(i,1);
+  }
+
+  // 敌人 AI + 中毒
+  for(const e of enemies){
+    if(e.stun>0){ e.stun -= dt; continue; }
+    e.dir += (Math.random()-0.5)*dt*2;
+    e.x += Math.cos(e.dir)*e.speed*dt;
+    e.y += Math.sin(e.dir)*e.speed*dt;
+    if(e.x<e.r||e.x>W-e.r){ e.dir=Math.PI-e.dir; e.x=Math.max(e.r,Math.min(W-e.r,e.x)); }
+    if(e.y<e.r||e.y>H-e.r){ e.dir=-e.dir; e.y=Math.max(e.r,Math.min(H-e.r,e.y)); }
+
+    let inCloud=false;
+    for(const c of clouds){
+      if(Math.hypot(e.x-c.x,e.y-c.y) < c.r+e.r){
+        inCloud=true; break;
+      }
+    }
+    if(inCloud){
+      e.breath -= 45*dt;
+      if(e.breath<=0){
+        e.stun = 5;
+        e.breath = 100;
+        player.score += 10;
+        // 复活到随机位置
+        e.x=Math.random()*W; e.y=Math.random()*H;
+      }
+    } else {
+      e.breath = Math.min(100, e.breath + 18*dt);
+    }
+  }
+
+  info.textContent = `屁能量：${Math.floor(player.gas)}  得分：${player.score}`;
+}
+
+function circle(x,y,r,color){
+  ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle=color; ctx.fill();
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle='#17212b'; ctx.fillRect(0,0,W,H);
+
+  // 豆子
+  for(const b of beans){
+    circle(b.x,b.y,b.r,b.type==='红薯'?'#d97a3a':'#9be36a');
+  }
+
+  // 毒云
+  for(const c of clouds){
+    const a = Math.max(0,c.life/c.maxLife)*0.45;
+    ctx.beginPath(); ctx.arc(c.x,c.y,c.r,0,Math.PI*2);
+    ctx.fillStyle=`rgba(100,220,80,${a})`; ctx.fill();
+    ctx.strokeStyle=`rgba(160,255,120,${a+0.1})`; ctx.lineWidth=2; ctx.stroke();
+  }
+
+  // 敌人
+  for(const e of enemies){
+    circle(e.x,e.y,e.r,e.stun>0?'#777':'#e05a5a');
+    ctx.fillStyle='#fff'; ctx.font='12px sans-serif'; ctx.textAlign='center';
+    ctx.fillText(e.stun>0?'臭晕':'', e.x, e.y-e.r-8);
+    // 憋气条
+    ctx.fillStyle='#333'; ctx.fillRect(e.x-22,e.y+e.r+6,44,5);
+    ctx.fillStyle='#4cd964'; ctx.fillRect(e.x-22,e.y+e.r+6,44*e.breath/100,5);
+  }
+
+  // 玩家
+  circle(player.x,player.y,player.r,'#4da3ff');
+  // 屁能量条
+  ctx.fillStyle='#333'; ctx.fillRect(player.x-25,player.y-player.r-18,50,6);
+  ctx.fillStyle='#9be36a'; ctx.fillRect(player.x-25,player.y-player.r-18,50*player.gas/100,6);
+}
+</script>
+</body>
+</html>
