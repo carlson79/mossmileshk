@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>高空坠落 · Freefall</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;background:#05050c;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    color:#e8f0ff;display:flex;align-items:center;justify-content:center}
+  #stage{
+    position:relative;width:min(100vw,65.625vh);aspect-ratio:420/640;
+    overflow:hidden;border-radius:14px;background:#0a0e22;touch-action:none;
+    box-shadow:0 0 80px rgba(70,140,255,.28),0 0 0 1px rgba(120,170,255,.15) inset;
+    font-size:16px;
+  }
+  canvas{display:block;width:100%;height:100%}
+  #hud{position:absolute;inset:0;pointer-events:none;padding:.9em 1.1em;
+    display:flex;justify-content:space-between;align-items:flex-start}
+  #lives{font-size:1.35em;letter-spacing:.12em;color:#ff5c8a;
+    text-shadow:0 0 14px rgba(255,92,138,.8)}
+  #scoreWrap{text-align:right;line-height:1}
+  #score{font-size:1.75em;font-weight:800;font-variant-numeric:tabular-nums;
+    text-shadow:0 0 16px rgba(120,220,255,.7)}
+  #unit{font-size:.7em;color:#7f93b8;letter-spacing:.2em;margin-top:.25em}
+  #overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    background:rgba(6,8,20,.84);backdrop-filter:blur(6px);
+    opacity:0;pointer-events:none;transition:opacity .25s}
+  #overlay.show{opacity:1;pointer-events:auto}
+  .panel{text-align:center;padding:2em 1.6em;max-width:90%}
+  h1{font-size:2.1em;letter-spacing:.08em;margin-bottom:.6em;font-weight:800;
+    background:linear-gradient(90deg,#6ee7ff,#a78bfa,#f472b6);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  #ovText{font-size:.92em;line-height:1.95;color:#9fb0d0;margin-bottom:1.7em}
+  #ovText b{color:#6ee7ff;font-size:1.15em}
+  button{font:inherit;font-size:1.02em;font-weight:700;padding:.75em 2.6em;border:none;
+    border-radius:999px;cursor:pointer;color:#fff;
+    background:linear-gradient(135deg,#4f8cff,#7c5cff);
+    box-shadow:0 8px 28px rgba(90,120,255,.55);
+    transition:transform .12s,box-shadow .12s}
+  button:active{transform:scale(.94);box-shadow:0 4px 14px rgba(90,120,255,.5)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="hud">
+    <div id="lives">♥♥♥</div>
+    <div id="scoreWrap"><div id="score">0</div><div id="unit">米</div></div>
+  </div>
+  <div id="overlay">
+    <div class="panel">
+      <h1 id="ovTitle">高空坠落</h1>
+      <div id="ovText"></div>
+      <button id="btnStart">开始坠落</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+// ==================== 基础设置 ====================
+const W = 420, H = 640;
+const PLAYER_Y = 180;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const stage = document.getElementById('stage');
+const livesEl = document.getElementById('lives');
+const scoreEl = document.getElementById('score');
+const overlay = document.getElementById('overlay');
+const ovTitle = document.getElementById('ovTitle');
+const ovText = document.getElementById('ovText');
+const btnStart = document.getElementById('btnStart');
+
+function fitCanvas(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr;
+  cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function fitFont(){
+  stage.style.fontSize = (stage.clientWidth / W * 16) + 'px';
+}
+
+// ==================== 工具 ====================
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ==================== 音效 ====================
+let audioCtx = null;
+function initAudio(){
+  if (!audioCtx){
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){}
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function sfx(type){
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination);
+  if (type === 'coin'){
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(880, t);
+    o.frequency.exponentialRampToValueAtTime(1760, t + 0.08);
+    g.gain.setValueAtTime(0.055, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    o.start(t); o.stop(t + 0.18);
+  } else if (type === 'hit'){
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(240, t);
+    o.frequency.exponentialRampToValueAtTime(55, t + 0.25);
+    g.gain.setValueAtTime(0.11, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+    o.start(t); o.stop(t + 0.34);
+  } else if (type === 'over'){
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(320, t);
+    o.frequency.exponentialRampToValueAtTime(48, t + 0.75);
+    g.gain.setValueAtTime(0.10, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.85);
+    o.start(t); o.stop(t + 0.9);
+  }
+}
+
+// ==================== 游戏状态 ====================
+const player = { x: W / 2, y: PLAYER_Y };
+let targetX = W / 2;
+let pointerDown = false;
+
+const state = {
+  playing: false, over: false,
+  scrollY: 0, speed: 240, time: 0,
+  lives: 3, coins: 0, score: 0,
+  invuln: 0, shake: 0,
+  obstacles: [], pickups: [], particles: [], trail: [],
+  nextSpawn: 0, lastSide: 0,
+  best: 0
+};
+
+try { state.best = parseInt(localStorage.getItem('freefall_best') || '0', 10) || 0; } catch(e){}
+
+// 背景元素
+const stars = [], lines = [], fog = [];
+for (let i = 0; i < 70; i++)
+  stars.push({ x: Math.random()*W, y: Math.random()*H, r: Math.random() < .8 ? 1 : 2, a: .2 + Math.random()*.6 });
+for (let i = 0; i < 26; i++)
+  lines.push({ x: Math.random()*W, y: Math.random()*H, len: 20 + Math.random()*70, w: 1, a: .15 + Math.random()*.3 });
+for (let i = 0; i < 8; i++)
+  fog.push({ x: Math.random()*W, y: Math.random()*1500, r: 60 + Math.random()*130, a: .03 + Math.random()*.05 });
+
+// ==================== HUD ====================
+let shownScore = -1, shownLives = -1;
+function updateHud(){
+  if (state.score !== shownScore){
+    scoreEl.textContent = state.score;
+    shownScore = state.score;
+  }
+  if (state.lives !== shownLives){
+    const l = Math.max(0, state.lives);
+    livesEl.textContent = '♥'.repeat(l) + '♡'.repeat(Math.max(0, 3 - l));
+    shownLives = state.lives;
+  }
+}
+
+// ==================== 粒子 ====================
+function burst(x, y, n, color, spd){
+  for (let i = 0; i < n; i++){
+    const a = Math.random() * Math.PI * 2;
+    const s = Math.random() * spd;
+    const life = .45 + Math.random() * .45;
+    state.particles.push({
+      x, y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s,
+      life, max: life,
+      color,
+      r: 1.5 + Math.random() * 3
+    });
+  }
+}
+
+// ==================== 生成 ====================
+function spawnObstacle(){
+  const diff = Math.min(state.scrollY / 12000, 1);   // 难度 0→1
+
+  let side;
+  if (state.lastSide === 0) side = Math.random() < .5 ? -1 : 1;
+  else side = Math.random() < .7 ? -state.lastSide : state.lastSide;
+  state.lastSide = side;
+
+  const ratio = 0.29 + Math.random() * 0.13 + diff * 0.09;  // 障碍宽度占比
+  const w = W * ratio;
+  const h = 38 + Math.random() * 16;
+  const types = ['ac', 'balcony', 'sign'];
+  const type = types[(Math.random() * types.length) | 0];
+
+  state.obstacles.push({
+    worldY: state.nextSpawn, side, w, h, type,
+    seed: Math.random() * 1000
+  });
+
+  // 金币：生成在空隙中
+  if (Math.random() < .6){
+    const gs = side === -1 ? w : 0;
+    const ge = side === -1 ? W : W - w;
+    const cx = gs + (ge - gs) * (0.3 + Math.random() * 0.4);
+    state.pickups.push({
+      worldY: state.nextSpawn + h * 0.5,
+      x: cx,
+      phase: Math.random() * 6.283
+    });
+  }
+
+  const gap = 300 - diff * 60;   // 垂直间距 300 → 240
+  state.nextSpawn += gap + Math.random() * 50;
+}
+
+// ==================== 开始 / 结束 ====================
+function startGame(){
+  state.playing = true;
+  state.over = false;
+  state.scrollY = 0;
+  state.speed = 240;
+  state.time = 0;
+  state.lives = 3;
+  state.coins = 0;
+  state.score = 0;
+  state.invuln = 1.0;
+  state.shake = 0;
+  state.obstacles.length = 0;
+  state.pickups.length = 0;
+  state.particles.length = 0;
+  state.trail.length = 0;
+  state.nextSpawn = 520;
+  state.lastSide = 0;
+  player.x = W / 2;
+  targetX = W / 2;
+  pointerDown = false;
+  shownScore = -1; shownLives = -1;
+  overlay.classList.remove('show');
+  updateHud();
+  initAudio();
+}
+
+function gameOver(){
+  state.playing = false;
+  state.over = true;
+  state.best = Math.max(state.best, state.score);
+  try { localStorage.setItem('freefall_best', String(state.best)); } catch(e){}
+  sfx('over');
+  ovTitle.textContent = '坠 毁';
+  ovText.innerHTML =
+    `深度 <b>${state.score}</b> 米<br>` +
+    `金币 <b>${state.coins}</b> 枚<br>` +
+    `最高纪录 <b>${state.best}</b> 米`;
+  btnStart.textContent = '再来一次';
+  overlay.classList.add('show');
+}
+
+function showStartScreen(){
+  ovTitle.textContent = '高空坠落';
+  ovText.innerHTML =
+    '左右移动，躲开空调外机和阳台<br>' +
+    '穿过缝隙 · 吃金币 · 坠得越深分越高<br>' +
+    '<span style="color:#6ee7ff">← → / A D 移动，手机按住拖动</span>';
+  btnStart.textContent = '开始坠落';
+  overlay.classList.add('show');
+}
+
+// ==================== 受伤 ====================
+function hit(){
+  state.lives--;
+  state.invuln = 1.5;
+  state.shake = 16;
+  burst(player.x, PLAYER_Y, 22, '#ff5c8a', 340);
+  sfx('hit');
+  updateHud();
+  if (state.lives <= 0) gameOver();
+}
+
+// ==================== 逻辑更新 ====================
+function update(dt){
+  state.time += dt;
+
+  // 速度随深度提升
+  state.speed = 240 + Math.min(state.scrollY * 0.045, 480);
+  state.scrollY += state.speed * dt;
+  state.score = Math.floor(state.scrollY / 10) + state.coins * 10;
+
+  if (state.invuln > 0) state.invuln -= dt;
+
+  // ---- 水平移动 ----
+  let dir = 0;
+  if (keys['ArrowLeft'] || keys['a'] || keys['A']) dir -= 1;
+  if (keys['ArrowRight'] || keys['d'] || keys['D']) dir += 1;
+  if (dir !== 0){
+    targetX += dir * 780 * dt;
+    pointerDown = false;
+  }
+  targetX = clamp(targetX, 20, W - 20);
+  const dx = targetX - player.x;
+  const maxStep = 700 * dt;
+  player.x += clamp(dx, -maxStep, maxStep);
+
+  // ---- 生成障碍 ----
+  while (state.nextSpawn < state.scrollY + H + 260) spawnObstacle();
+
+  // ---- 清理出屏障碍 ----
+  for (let i = state.obstacles.length - 1; i >= 0; i--){
+    if (state.obstacles[i].worldY - state.scrollY > H + 160) state.obstacles.splice(i, 1);
+  }
+
+  // ---- 金币 ----
+  for (let i = state.pickups.length - 1; i >= 0; i--){
+    const p = state.pickups[i];
+    const py = p.worldY - state.scrollY;
+    if (py > H + 120){ state.pickups.splice(i, 1); continue; }
+    if (Math.hypot(player.x - p.x, PLAYER_Y - py) < 28){
+      state.pickups.splice(i, 1);
+      state.coins++;
+      burst(p.x, py, 12, '#ffd45e', 230);
+      sfx('coin');
+    }
+  }
+
+  // ---- 碰撞 ----
+  if (state.invuln <= 0){
+    const px = player.x - 11, py = PLAYER_Y - 16;
+    for (const o of state.obstacles){
+      const oy = o.worldY - state.scrollY;
+      if (oy > PLAYER_Y + 40 || oy + o.h < PLAYER_Y - 40) continue;
+      const ox = o.side === -1 ? 0 : W - o.w;
+      if (px < ox + o.w && px + 22 > ox && py < oy + o.h && py + 32 > oy){
+        hit();
+        break;
+      }
+    }
+  }
+
+  // ---- 粒子 ----
+  for (let i = state.particles.length - 1; i >= 0; i--){
+    const p = state.particles[i];
+    p.life -= dt;
+    if (p.life <= 0){ state.particles.splice(i, 1); continue; }
+    p.vy += 500 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt - state.speed * dt * 0.5;
+  }
+
+  // ---- 拖尾 ----
+  state.trail.unshift({ x: player.x, y: PLAYER_Y });
+  if (state.trail.length > 9) state.trail.pop();
+
+  updateHud();
+}
+
+// ==================== 绘制 ====================
+function drawBg(){
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#070b20');
+  g.addColorStop(0.42, '#111a3c');
+  g.addColorStop(0.72, '#1e1a40');
+  g.addColorStop(1, '#331b3e');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // 雾团
+  for (const f of fog){
+    let y = ((f.y - state.scrollY * 0.16) % 1500 + 1500) % 1500 - 400;
+    if (y < -300 || y > H + 300) continue;
+    const rg = ctx.createRadialGradient(f.x, y, 1, f.x, y, f.r);
+    rg.addColorStop(0, `rgba(120,170,255,${f.a})`);
+    rg.addColorStop(1, 'rgba(120,170,255,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath(); ctx.arc(f.x, y, f.r, 0, 6.283); ctx.fill();
+  }
+
+  // 星星
+  for (const s of stars){
+    let y = ((s.y - state.scrollY * 0.07) % (H + 60) + (H + 60)) % (H + 60) - 30;
+    ctx.globalAlpha = s.a;
+    ctx.fillStyle = '#cfe4ff';
+    ctx.fillRect(s.x, y, s.r, s.r);
+  }
+  ctx.globalAlpha = 1;
+
+  // 速度线
+  const sp = state.speed / 720;
+  for (const l of lines){
+    let y = ((l.y - state.scrollY * 1.1) % (H + 240) + (H + 240)) % (H + 240) - 120;
+    const len = l.len * (0.3 + sp * 1.1);
+    ctx.strokeStyle = `rgba(130,190,255,${l.a * 0.5})`;
+    ctx.lineWidth = l.w;
+    ctx.beginPath();
+    ctx.moveTo(l.x, y);
+    ctx.lineTo(l.x, y + len);
+    ctx.stroke();
+  }
+}
+
+function drawObstacle(o){
+  const y = o.worldY - state.scrollY;
+  if (y > H + 80 || y + o.h < -80) return;
+
+  const x = o.side === -1 ? 0 : W - o.w;
+  const w = o.w, h = o.h;
+  const inner = o.side === -1 ? x + w : x;
+
+  const g = ctx.createLinearGradient(x, y, x, y + h);
+  g.addColorStop(0, '#2a3352');
+  g.addColorStop(1, '#181e34');
+  ctx.fillStyle = g;
+  rr(x, y, w, h, 5); ctx.fill();
+
+  // 朝向通道的高光边
+  ctx.fillStyle = 'rgba(91,143,212,.95)';
+  ctx.fillRect(inner - 2, y + 2, 4, h - 4);
+
+  if (o.type === 'ac'){
+    const cx = o.side === -1 ? w - 27 : 27;
+    ctx.save();
+    ctx.translate(cx, y + h / 2);
+    ctx.rotate(state.time * 9 + o.seed);
+    ctx.strokeStyle = '#7a93c0';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++){
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(i * 2.094) * 9, Math.sin(i * 2.094) * 9);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.strokeStyle = '#4a5a7d';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, y + h / 2, 11, 0, 6.283); ctx.stroke();
+  } else if (o.type === 'balcony'){
+    ctx.fillStyle = '#3a4a6e';
+    const bx = o.side === -1 ? w - 32 : 12;
+    for (let i = 0; i < 3; i++) ctx.fillRect(bx + i * 9, y + 7, 3, h - 14);
+    ctx.fillStyle = '#465a85';
+    ctx.fillRect(bx - 4, y + 5, 32, 3);
+  } else {
+    const bx = o.side === -1 ? w - 46 : 10;
+    ctx.fillStyle = 'rgba(167,139,250,.22)';
+    rr(bx, y + 8, 36, h - 16, 4); ctx.fill();
+    ctx.fillStyle = `hsl(${(state.time * 40 + o.seed) % 360},90%,72%)`;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(bx + 6, y + h / 2 - 3, 24, 6);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawPickup(p){
+  const y = p.worldY - state.scrollY;
+  if (y < -40 || y > H + 40) return;
+  const t = state.time * 4 + p.phase;
+  const s = 0.75 + 0.25 * Math.abs(Math.cos(t));
+
+  ctx.save();
+  ctx.translate(p.x, y);
+
+  const g = ctx.createRadialGradient(0, 0, 1, 0, 0, 22);
+  g.addColorStop(0, 'rgba(255,212,94,.55)');
+  g.addColorStop(1, 'rgba(255,212,94,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 22, 0, 6.283); ctx.fill();
+
+  ctx.scale(s, 1);
+  ctx.fillStyle = '#ffd45e';
+  ctx.beginPath(); ctx.arc(0, 0, 10, 0, 6.283); ctx.fill();
+  ctx.fillStyle = '#c99417';
+  ctx.beginPath(); ctx.arc(0, 0, 5, 0, 6.283); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.beginPath(); ctx.arc(-3, -3.5, 2.2, 0, 6.283); ctx.fill();
+
+  ctx.restore();
+}
+
+function drawParticles(){
+  for (const p of state.particles){
+    const a = Math.max(0, p.life / p.max);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * a + 0.5, 0, 6.283);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPlayer(){
+  // 拖尾
+  for (let i = state.trail.length - 1; i >= 0; i--){
+    const t = state.trail[i];
+    const a = (1 - i / state.trail.length) * 0.22;
+    ctx.fillStyle = `rgba(110,231,255,${a})`;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, 13 - i, 0, 6.283);
+    ctx.fill();
+  }
+
+  // 无敌闪烁
+  if (state.invuln > 0 && Math.floor(state.invuln * 12) % 2 === 0) return;
+
+  const bob = Math.sin(state.time * 3) * 1.5;
+
+  ctx.save();
+  ctx.translate(player.x, PLAYER_Y + bob);
+
+  // 光晕
+  const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 32);
+  g.addColorStop(0, 'rgba(110,231,255,.45)');
+  g.addColorStop(1, 'rgba(110,231,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 32, 0, 6.283); ctx.fill();
+
+  // 身体
+  ctx.fillStyle = '#6ee7ff';
+  rr(-8, -6, 16, 22, 7); ctx.fill();
+
+  // 头
+  ctx.beginPath(); ctx.arc(0, -14, 9, 0, 6.283); ctx.fill();
+
+  // 护目镜
+  ctx.fillStyle = '#0a1230';
+  ctx.beginPath(); ctx.ellipse(0, -15, 7.5, 4.6, 0, 0, 6.283); ctx.fill();
+  ctx.fillStyle = 'rgba(140,230,255,.95)';
+  ctx.beginPath(); ctx.ellipse(-2.5, -16, 3, 1.8, 0, 0, 6.283); ctx.fill();
+
+  // 手臂
+  const sw = Math.sin(state.time * 14) * 5;
+  ctx.strokeStyle = '#6ee7ff';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-7, -2); ctx.lineTo(-16, 3 + sw); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(7, -2); ctx.lineTo(16, 3 - sw); ctx.stroke();
+
+  // 腿
+  ctx.beginPath(); ctx.moveTo(-4, 15); ctx.lineTo(-7, 24); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(4, 15); ctx.lineTo(7, 24); ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawVignette(){
+  const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.86);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,.55)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function render(){
+  ctx.save();
+
+  if (state.shake > 0.4){
+    ctx.translate((Math.random() - .5) * state.shake, (Math.random() - .5) * state.shake);
+    state.shake *= 0.86;
+  } else state.shake = 0;
+
+  drawBg();
+
+  for (const o of state.obstacles) drawObstacle(o);
+  for (const p of state.pickups) drawPickup(p);
+  drawParticles();
+  drawPlayer();
+
+  ctx.restore();
+
+  drawVignette();
+}
+
+// ==================== 主循环 ====================
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+
+  if (state.playing) update(dt);
+  render();
+
+  requestAnimationFrame(loop);
+}
+
+// ==================== 输入 ====================
+const keys = {};
+window.addEventListener('keydown', e => {
+  if (['ArrowLeft','ArrowRight','a','A','d','D',' '].includes(e.key)) e.preventDefault();
+  keys[e.key] = true;
+  if ((e.key === ' ' || e.key === 'Enter') && !state.playing){
+    e.preventDefault();
+    startGame();
+  }
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+function pointerToX(e){
+  const r = cv.getBoundingClientRect();
+  return ((e.clientX - r.left) / r.width) * W;
+}
+
+cv.addEventListener('pointerdown', e => {
+  initAudio();
+  pointerDown = true;
+  try { cv.setPointerCapture(e.pointerId); } catch(err){}
+  if (state.playing) targetX = pointerToX(e);
+});
+cv.addEventListener('pointermove', e => {
+  if (pointerDown && state.playing) targetX = pointerToX(e);
+});
+cv.addEventListener('pointerup', () => { pointerDown = false; });
+cv.addEventListener('pointercancel', () => { pointerDown = false; });
+
+btnStart.addEventListener('click', () => { initAudio(); startGame(); });
+
+// ==================== 启动 ====================
+function boot(){
+  fitCanvas();
+  fitFont();
+  updateHud();
+  showStartScreen();
+  requestAnimationFrame(loop);
+}
+
+window.addEventListener('resize', () => { fitCanvas(); fitFont(); });
+window.addEventListener('orientationchange', () => {
+  setTimeout(() => { fitCanvas(); fitFont(); }, 120);
+});
+
+boot();
+
+})();
+</script>
+</body>
+</html>
