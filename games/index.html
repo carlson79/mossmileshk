@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
 <title>游戏厅 · Moss &amp; Miles Games</title>
 <style>
   *{margin:0;padding:0;box-sizing:border-box;}
@@ -73,6 +74,7 @@
     position:relative;overflow:hidden;
   }
   .card:hover{transform:translateY(-5px) rotate(-.5deg);}
+  .card:focus-visible,footer a:focus-visible{outline:3px solid #2e7d32;outline-offset:4px;}
   .card .emoji{font-size:36px;}
   .card h3{margin-top:12px;font-size:17px;font-weight:800;}
   .card p{margin-top:6px;font-size:12.5px;color:#6b7c5c;line-height:1.7;}
@@ -108,6 +110,11 @@
     text-align:center;font-size:12.5px;color:#7d8f6d;line-height:2;
   }
   footer a{color:#2e7d32;font-weight:700;}
+
+  @media (prefers-reduced-motion:reduce){
+    .card{transition:none;}
+    .card:hover{transform:none;}
+  }
 </style>
 </head>
 <body>
@@ -117,9 +124,9 @@
   <h1>🎮 游戏厅</h1>
   <p class="sub">用 AI 写的网页小游戏，点开就玩，无需下载。全部在浏览器本地运行。</p>
   <div class="stats">
-    <div class="chip"><b>12</b> 款游戏</div>
+    <div class="chip"><b>22</b> 款游戏</div>
     <div class="chip"><b>4</b> 个分类</div>
-    <div class="chip">手机 / 电脑都能玩</div>
+    <div class="chip">电脑浏览器体验更佳</div>
   </div>
 </header>
 
@@ -130,9 +137,27 @@
       <div class="icon">🎯</div>
       <h2>射击对战</h2>
       <div class="line"></div>
-      <div class="count">4 款</div>
+      <div class="count">7 款</div>
     </div>
     <div class="grid">
+      <a class="card" href="deep-sea-fishing.html">
+        <div class="emoji">🐟</div>
+        <h3>深海捕鱼</h3>
+        <p>潜入深海发射鱼叉，捕获稀有鱼类。留意氧气，及时浮回水面换气。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="archer.html">
+        <div class="emoji">🏹</div>
+        <h3>神射手</h3>
+        <p>按住蓄力、松开放箭，瞄准飞靶与气球。连续命中，得分越射越高。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="blade-duel.html">
+        <div class="emoji">🗡️</div>
+        <h3>刀锋对决</h3>
+        <p>劈砍、突刺、格挡与闪避，抓住对手破绽。胜负就在出刀的一瞬。</p>
+        <span class="play">开玩 →</span>
+      </a>
       <a class="card" href="mini-battle-royale.html">
         <div class="emoji">🪂</div>
         <h3>迷你吃鸡</h3>
@@ -165,9 +190,33 @@
       <div class="icon">🧠</div>
       <h2>策略指挥</h2>
       <div class="line"></div>
-      <div class="count">2 款</div>
+      <div class="count">6 款</div>
     </div>
     <div class="grid">
+      <a class="card" href="jewel-heist.html">
+        <div class="emoji">💎</div>
+        <h3>珠宝大盗</h3>
+        <p>避开保安与摄像头，潜行拾取珠宝。凑够价值后，从出口全身而退。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="shadow-agent.html">
+        <div class="emoji">🕵️</div>
+        <h3>影子特工</h3>
+        <p>绕过守卫视野，从背后拿下目标，再用烟雾弹掩护自己撤离。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="mall-tycoon.html">
+        <div class="emoji">🏬</div>
+        <h3>商场大亨</h3>
+        <p>建店铺、升级设施、照顾顾客满意度，把空商场经营成商业地标。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="capture-prisoners.html">
+        <div class="emoji">👮</div>
+        <h3>缉捕令</h3>
+        <p>追上犯人并实施抓捕，再把他们押回地牢。限时闯关，别让人跑了。</p>
+        <span class="play">开玩 →</span>
+      </a>
       <a class="card" href="army-commander.html">
         <div class="emoji">🎖️</div>
         <h3>军团指挥官</h3>
@@ -188,9 +237,27 @@
       <div class="icon">🍉</div>
       <h2>休闲经典</h2>
       <div class="line"></div>
-      <div class="count">3 款</div>
+      <div class="count">6 款</div>
     </div>
     <div class="grid">
+      <a class="card" href="home-wrecker.html">
+        <div class="emoji">🔨</div>
+        <h3>拆家模拟器</h3>
+        <p>沙发、电视、花瓶统统不放过。限时连击拆家，拆得越彻底分越高。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="fart-io.html">
+        <div class="emoji">💨</div>
+        <h3>Fart.io</h3>
+        <p>吃红薯积攒能量，空格释放毒云臭晕敌人。搞怪原型，图个乐呵。</p>
+        <span class="play">开玩 →</span>
+      </a>
+      <a class="card" href="freefall.html">
+        <div class="emoji">🪂</div>
+        <h3>高空坠落</h3>
+        <p>左右移动穿过缝隙，躲开阳台与空调外机，一路吃金币向深处坠落。</p>
+        <span class="play">开玩 →</span>
+      </a>
       <a class="card" href="snake.html">
         <div class="emoji">🐍</div>
         <h3>贪吃蛇</h3>
@@ -217,9 +284,15 @@
       <div class="icon">🧪</div>
       <h2>创意实验室</h2>
       <div class="line"></div>
-      <div class="count">2 款</div>
+      <div class="count">3 款</div>
     </div>
     <div class="grid">
+      <a class="card" href="escape-study.html">
+        <div class="emoji">🔑</div>
+        <h3>最后一间书房</h3>
+        <p>搜查书房、收集物品、解开四位密码。线索藏在黑暗里，出口就在眼前。</p>
+        <span class="play">开玩 →</span>
+      </a>
       <a class="card" href="emotion-detector.html">
         <div class="emoji">😄</div>
         <h3>情绪识别</h3>
